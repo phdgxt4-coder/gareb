@@ -20,7 +20,7 @@ export default function Home() {
       const response = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: locked ? password : undefined, retentionMinutes: minutes }) });
       const data = await response.json(); if (!response.ok) throw new Error(data.error || "تعذر إنشاء الغرفة.");
       sessionStorage.setItem(`ghareeb:${data.roomId}`, data.token);
-      setCreated(`${window.location.origin}/c/${data.roomId}`);
+      setCreated(`${window.location.origin}/${data.roomNumber ?? data.roomId}`);
     } catch (e) { setError(e instanceof Error ? e.message : "حصلت مشكلة، جرّب تاني."); }
     finally { setBusy(false); }
   }

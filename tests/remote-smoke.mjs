@@ -23,13 +23,16 @@ console.log("health ok, database configured");
 const created = await (await post("/api/chat", { password: "test-pass-123", retentionMinutes: 2 })).json();
 assert.equal(created.guestNumber, 1);
 assert.equal(created.isCreator, true);
-console.log("room created:", created.roomId);
+assert.ok(Number.isSafeInteger(created.roomNumber) && created.roomNumber > 0, "every room gets a number");
+assert.equal(created.roomId, String(created.roomNumber), "the link is the plain room number");
+console.log("room created:", created.roomNumber, "link /" + created.roomId);
 
 const info = await (await req(`/api/chat/${created.roomId}/info`)).json();
 assert.equal(info.passwordRequired, true);
 assert.equal(info.retentionMinutes, 2);
 
 assert.equal((await post(`/api/chat/${created.roomId}/join`, { password: "nope" })).status, 403);
+assert.equal((await post(`/api/chat/${created.roomId}/join`, {})).status, 403, "a guessed number still needs the password");
 const joined = await (await post(`/api/chat/${created.roomId}/join`, { password: "test-pass-123" })).json();
 assert.equal(joined.guestNumber, 2);
 console.log("password gate works, guest is number", joined.guestNumber);
@@ -60,18 +63,23 @@ assert.equal(media.headers.get("content-type"), "image/png");
 assert.equal((await req(image.media, { headers: { "x-chat-token": "x".repeat(30) } })).status, 401);
 console.log("image upload, protected media and token check ok");
 
+// The numbered link carries the room's own preview, and old /c/ links redirect to it.
+const page = await req(`/${created.roomId}`, { headers: { accept: "text/html" } });
+assert.equal(page.status, 200);
+const html = await page.text();
+assert.match(html, /og:title/);
+assert.match(html, /og:image/);
+assert.match(html, new RegExp(`og:url" content="[^"]*/${created.roomId}"`));
+assert.equal((html.match(/<title>/g) || []).length, 1, "exactly one title tag");
+const legacy = await req(`/c/${created.roomId}`, { headers: { accept: "text/html" }, redirect: "manual" });
+assert.equal(legacy.status, 301);
+assert.equal(legacy.headers.get("location"), `/${created.roomId}`);
+console.log("numbered link preview and /c/ redirect ok");
+
 assert.equal((await auth(`/api/chat/${created.roomId}`, joined.token, "DELETE")).status, 403, "guest cannot end the room");
 assert.equal((await auth(`/api/chat/${created.roomId}`, created.token, "DELETE")).status, 200, "creator ends the room");
 assert.equal((await auth(`/api/chat/${created.roomId}/messages`, created.token)).status, 404, "ended room is gone");
 console.log("creator-only room end ok");
-
-// Link preview for a room link must describe the room, not the site.
-const page = await req(`/c/${created.roomId}`, { headers: { accept: "text/html" } });
-const html = await page.text();
-assert.match(html, /og:title/);
-assert.match(html, /og:image/);
-assert.equal((html.match(/<title>/g) || []).length, 1, "exactly one title tag");
-console.log("link preview markup ok");
 
 // Rate limit: room creation from one address is capped.
 let limited = false;

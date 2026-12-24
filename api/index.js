@@ -26758,6 +26758,9 @@ var Index = class {
 function index(name) {
   return new IndexBuilderOn(name, false);
 }
+function uniqueIndex(name) {
+  return new IndexBuilderOn(name, true);
+}
 
 // node_modules/.pnpm/drizzle-orm@0.45.4_mysql2@3.27.0_@types+node@24.19.5_/node_modules/drizzle-orm/mysql-core/columns/all.js
 function getMySqlColumnBuilders() {
@@ -29579,8 +29582,14 @@ var MySqlTransaction = class extends MySqlDatabase {
 };
 
 // drizzle/schema.ts
+var roomSequence = mysqlTable("room_sequence", {
+  id: int("id").autoincrement().primaryKey()
+});
 var chatRooms = mysqlTable("chat_rooms", {
+  // The public identifier: "12" by default, or "12-a7f" when ROOM_LINK_SUFFIX=on.
+  // The link is /12; older /c/... links redirect to it.
   id: varchar("id", { length: 48 }).primaryKey(),
+  roomNumber: int("room_number").notNull(),
   // Only the browser that created the room may end it early.
   creatorToken: varchar("creator_token", { length: 64 }),
   passwordSalt: varchar("password_salt", { length: 32 }),
@@ -29593,7 +29602,7 @@ var chatRooms = mysqlTable("chat_rooms", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   startedAt: timestamp("started_at"),
   expiresAt: timestamp("expires_at")
-});
+}, (table) => [uniqueIndex("chat_rooms_number_unique").on(table.roomNumber)]);
 var chatParticipants = mysqlTable("chat_participants", {
   token: varchar("token", { length: 64 }).primaryKey(),
   roomId: varchar("room_id", { length: 48 }).notNull().references(() => chatRooms.id, { onDelete: "cascade" }),
@@ -30062,6 +30071,14 @@ var MAX_ROOM_IMAGE_BYTES = 40 * 1024 * 1024;
 var PRESENCE_WINDOW_MS = 9e4;
 var IMAGE_TYPES = /* @__PURE__ */ new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 var newToken = (size = 24) => (0, import_node_crypto2.randomBytes)(size).toString("base64url");
+var SUFFIX_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
+var suffixEnabled = () => process.env.ROOM_LINK_SUFFIX === "on";
+var shortSuffix = () => Array.from((0, import_node_crypto2.randomBytes)(3)).map((byte) => SUFFIX_ALPHABET[byte % SUFFIX_ALPHABET.length]).join("");
+async function resolveRoomId(db, param) {
+  if (!/^\d{1,12}$/.test(param)) return param;
+  const [room] = await db.select({ id: chatRooms.id }).from(chatRooms).where(eq(chatRooms.roomNumber, Number(param))).limit(1);
+  return room?.id ?? param;
+}
 function fail(res, status, error) {
   res.status(status).json({ error });
 }
@@ -30088,9 +30105,10 @@ async function dbOrFail(res) {
   if (!db) fail(res, 503, "\u0627\u0644\u062E\u062F\u0645\u0629 \u063A\u064A\u0631 \u0645\u062A\u0627\u062D\u0629 \u0627\u0644\u0622\u0646. \u062D\u0627\u0648\u0644 \u0645\u0631\u0629 \u0623\u062E\u0631\u0649.");
   return db;
 }
-async function eraseExpiredRoom(roomId) {
+async function eraseExpiredRoom(param) {
   const db = await getDb();
   if (!db) return false;
+  const roomId = await resolveRoomId(db, param);
   const [room] = await db.select({ id: chatRooms.id, expiresAt: chatRooms.expiresAt }).from(chatRooms).where(eq(chatRooms.id, roomId)).limit(1);
   if (!room) return true;
   if (room.expiresAt && room.expiresAt.getTime() <= Date.now()) {
@@ -30100,13 +30118,13 @@ async function eraseExpiredRoom(roomId) {
   return false;
 }
 async function roomAndMember(req, res) {
-  const roomId = req.params.roomId;
-  if (await eraseExpiredRoom(roomId)) {
+  if (await eraseExpiredRoom(req.params.roomId)) {
     fail(res, 410, "\u0627\u0646\u062A\u0647\u0649 \u0648\u0642\u062A \u0647\u0630\u0647 \u0627\u0644\u063A\u0631\u0641\u0629\u060C \u0648\u0627\u0644\u0631\u0627\u0628\u0637 \u0644\u0645 \u064A\u0639\u062F \u0635\u0627\u0644\u062D\u064B\u0627.");
     return null;
   }
   const db = await dbOrFail(res);
   if (!db) return null;
+  const roomId = await resolveRoomId(db, req.params.roomId);
   const token = req.get("x-chat-token") || "";
   if (token.length < 24) {
     fail(res, 401, "\u0627\u0646\u0636\u0645 \u0625\u0644\u0649 \u0627\u0644\u063A\u0631\u0641\u0629 \u0623\u0648\u0644\u064B\u0627.");
@@ -30162,10 +30180,13 @@ function registerChatRoutes(app) {
       if (!db) return;
       const retentionMinutes = req.body?.retentionMinutes === null ? null : Number(req.body?.retentionMinutes ?? 420);
       if (retentionMinutes !== null && (!Number.isSafeInteger(retentionMinutes) || retentionMinutes < 1 || retentionMinutes > 3e6)) return fail(res, 400, "\u0645\u062F\u0629 \u0627\u0644\u0627\u062D\u062A\u0641\u0627\u0638 \u0644\u0627\u0632\u0645 \u062A\u0643\u0648\u0646 \u0645\u0646 \u062F\u0642\u064A\u0642\u0629 \u0625\u0644\u0649 3,000,000 \u062F\u0642\u064A\u0642\u0629.");
-      const roomId = newToken(24);
+      const [sequence] = await db.insert(roomSequence).values({});
+      const roomNumber = Number(sequence.insertId);
+      const roomId = suffixEnabled() ? `${roomNumber}-${shortSuffix()}` : String(roomNumber);
       const token = newToken();
       await db.insert(chatRooms).values({
         id: roomId,
+        roomNumber,
         creatorToken: token,
         passwordSalt: credentials?.salt ?? null,
         passwordHash: credentials?.hash ?? null,
@@ -30173,7 +30194,7 @@ function registerChatRoutes(app) {
         guestCount: 1
       });
       await db.insert(chatParticipants).values({ roomId, token, guestNumber: 1 });
-      res.status(201).json({ roomId, token, guestNumber: 1, isCreator: true });
+      res.status(201).json({ roomId, roomNumber, token, guestNumber: 1, isCreator: true });
     } catch (error) {
       console.error("Create chat failed:", error instanceof Error ? error.message : "unknown");
       fail(res, 500, "\u062A\u0639\u0630\u0631 \u0625\u0646\u0634\u0627\u0621 \u0627\u0644\u063A\u0631\u0641\u0629. \u062D\u0627\u0648\u0644 \u0645\u0631\u0629 \u0623\u062E\u0631\u0649.");
@@ -30470,21 +30491,23 @@ function registerRoomPage(app, distPath) {
     if (template === null) template = import_node_fs.default.readFileSync(indexPath, "utf8");
     return template;
   };
-  app.get("/c/:roomId", async (req, res, next) => {
-    if (!req.accepts("html")) return next();
-    const roomId = req.params.roomId;
+  async function sendRoomPage(req, res, param) {
     let title = "\u063A\u0631\u064A\u0628 \u2014 \u062F\u0631\u062F\u0634\u0629 \u0645\u0624\u0642\u062A\u0629";
     let description = "\u063A\u0631\u0641\u0629 \u062F\u0631\u062F\u0634\u0629 \u0628\u0631\u0627\u0628\u0637 \u0648\u0627\u062D\u062F\u060C \u0628\u062F\u0648\u0646 \u062D\u0633\u0627\u0628. \u0627\u0644\u0631\u0633\u0627\u0626\u0644 \u0648\u0627\u0644\u0635\u0648\u0631 \u062A\u062E\u062A\u0641\u064A \u0628\u0639\u062F \u0627\u0644\u0645\u062F\u0629 \u0627\u0644\u0644\u064A \u0627\u062E\u062A\u0627\u0631\u0647\u0627 \u0635\u0627\u062D\u0628 \u0627\u0644\u063A\u0631\u0641\u0629.";
+    let canonical = param;
     try {
-      const db = ROOM_ID.test(roomId) ? await getDb() : null;
+      const db = ROOM_ID.test(param) ? await getDb() : null;
       if (db) {
+        const roomId = await resolveRoomId(db, param);
         const [room] = await db.select({
+          roomNumber: chatRooms.roomNumber,
           passwordHash: chatRooms.passwordHash,
           retentionMinutes: chatRooms.retentionMinutes,
           expiresAt: chatRooms.expiresAt
         }).from(chatRooms).where(eq(chatRooms.id, roomId)).limit(1);
         if (room && !(room.expiresAt && room.expiresAt.getTime() <= Date.now())) {
           const retention = retentionLabel(room.retentionMinutes);
+          canonical = String(room.roomNumber);
           title = room.passwordHash ? "\u063A\u0631\u064A\u0628 \u2014 \u063A\u0631\u0641\u0629 \u0645\u062D\u0645\u064A\u0629" : "\u063A\u0631\u064A\u0628 \u2014 \u063A\u0631\u0641\u0629 \u0633\u0631\u064A\u0629";
           description = room.passwordHash ? `\u063A\u0631\u0641\u0629 \u062F\u0631\u062F\u0634\u0629 \u0645\u062D\u0645\u064A\u0629 \u0628\u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \xB7 ${retention}` : `\u0627\u062F\u062E\u0644 \u0627\u0644\u063A\u0631\u0641\u0629 \u0645\u0646 \u0627\u0644\u0631\u0627\u0628\u0637 \xB7 ${retention} \xB7 \u0628\u062F\u0648\u0646 \u062D\u0633\u0627\u0628`;
         }
@@ -30497,7 +30520,7 @@ function registerRoomPage(app, distPath) {
       `<meta property="og:site_name" content="\u063A\u0631\u064A\u0628" />`,
       `<meta property="og:title" content="${escapeHtml(title)}" />`,
       `<meta property="og:description" content="${escapeHtml(description)}" />`,
-      `<meta property="og:url" content="${escapeHtml(`${origin}/c/${roomId}`)}" />`,
+      `<meta property="og:url" content="${escapeHtml(`${origin}/${canonical}`)}" />`,
       `<meta property="og:image" content="${escapeHtml(`${origin}/og.png`)}" />`,
       `<meta property="og:image:width" content="1200" />`,
       `<meta property="og:image:height" content="630" />`,
@@ -30510,6 +30533,25 @@ function registerRoomPage(app, distPath) {
     ].join("\n    ");
     const html = loadTemplate().replace(/<title>[^<]*<\/title>/, "").replace(/<meta name="description"[^>]*>/, "").replace("<!--OG-->", meta);
     res.set({ "Cache-Control": "no-store", "Content-Type": "text/html; charset=utf-8" }).send(html);
+  }
+  app.get("/:roomNumber", (req, res, next) => {
+    if (!/^\d{1,12}$/.test(req.params.roomNumber)) return next();
+    if (!req.accepts("html")) return next();
+    void sendRoomPage(req, res, req.params.roomNumber);
+  });
+  app.get("/c/:roomId", async (req, res, next) => {
+    if (!req.accepts("html")) return next();
+    const roomId = req.params.roomId;
+    if (/^\d{1,12}$/.test(roomId)) return res.redirect(301, `/${roomId}`);
+    try {
+      const db = ROOM_ID.test(roomId) ? await getDb() : null;
+      if (db) {
+        const [room] = await db.select({ roomNumber: chatRooms.roomNumber }).from(chatRooms).where(eq(chatRooms.id, roomId)).limit(1);
+        if (room) return res.redirect(301, `/${room.roomNumber}`);
+      }
+    } catch {
+    }
+    void sendRoomPage(req, res, roomId);
   });
 }
 

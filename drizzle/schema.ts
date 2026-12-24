@@ -8,7 +8,8 @@ export const roomSequence = mysqlTable("room_sequence", {
 });
 
 export const chatRooms = mysqlTable("chat_rooms", {
-  // The public identifier: "12" or "12-a7f", so the link is /c/12[-a7f].
+  // The public identifier: "12" by default, or "12-a7f" when ROOM_LINK_SUFFIX=on.
+  // The link is /12; older /c/... links redirect to it.
   id: varchar("id", { length: 48 }).primaryKey(),
   roomNumber: int("room_number").notNull(),
   // Only the browser that created the room may end it early.

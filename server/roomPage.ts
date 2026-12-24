@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { Express } from "express";
+import type { Express, Request, Response } from "express";
 import { eq } from "drizzle-orm";
 import { chatRooms } from "../drizzle/schema";
 import { getDb } from "./db";
+import { resolveRoomId } from "./chatApi";
 
 const ROOM_ID = /^[A-Za-z0-9_-]{1,48}$/;
 
@@ -24,9 +25,10 @@ export function retentionLabel(minutes: number | null): string {
 }
 
 /**
- * Serves /c/:roomId as HTML carrying that room's link preview, then lets the
- * single-page app take over. Chat apps share links into WhatsApp and Telegram,
- * so the preview has to describe the room rather than the site.
+ * Serves /12 (a room's number) as HTML carrying that room's link preview, then
+ * lets the single-page app take over. Chat apps share links into WhatsApp and
+ * Telegram, so the preview has to describe the room rather than the site.
+ * /c/12 and the old suffixed form /c/12-a7f redirect here.
  */
 export function registerRoomPage(app: Express, distPath: string) {
   const indexPath = path.join(distPath, "index.html");
@@ -36,21 +38,23 @@ export function registerRoomPage(app: Express, distPath: string) {
     return template;
   };
 
-  app.get("/c/:roomId", async (req, res, next) => {
-    if (!req.accepts("html")) return next();
-    const roomId = req.params.roomId;
+  async function sendRoomPage(req: Request, res: Response, param: string) {
     let title = "غريب — دردشة مؤقتة";
     let description = "غرفة دردشة برابط واحد، بدون حساب. الرسائل والصور تختفي بعد المدة اللي اختارها صاحب الغرفة.";
+    let canonical = param;
     try {
-      const db = ROOM_ID.test(roomId) ? await getDb() : null;
+      const db = ROOM_ID.test(param) ? await getDb() : null;
       if (db) {
+        const roomId = await resolveRoomId(db, param);
         const [room] = await db.select({
+          roomNumber: chatRooms.roomNumber,
           passwordHash: chatRooms.passwordHash,
           retentionMinutes: chatRooms.retentionMinutes,
           expiresAt: chatRooms.expiresAt,
         }).from(chatRooms).where(eq(chatRooms.id, roomId)).limit(1);
         if (room && !(room.expiresAt && room.expiresAt.getTime() <= Date.now())) {
           const retention = retentionLabel(room.retentionMinutes);
+          canonical = String(room.roomNumber);
           title = room.passwordHash ? "غريب — غرفة محمية" : "غريب — غرفة سرية";
           description = room.passwordHash
             ? `غرفة دردشة محمية بكلمة مرور · ${retention}`
@@ -66,7 +70,7 @@ export function registerRoomPage(app: Express, distPath: string) {
       `<meta property="og:site_name" content="غريب" />`,
       `<meta property="og:title" content="${escapeHtml(title)}" />`,
       `<meta property="og:description" content="${escapeHtml(description)}" />`,
-      `<meta property="og:url" content="${escapeHtml(`${origin}/c/${roomId}`)}" />`,
+      `<meta property="og:url" content="${escapeHtml(`${origin}/${canonical}`)}" />`,
       `<meta property="og:image" content="${escapeHtml(`${origin}/og.png`)}" />`,
       `<meta property="og:image:width" content="1200" />`,
       `<meta property="og:image:height" content="630" />`,
@@ -84,5 +88,30 @@ export function registerRoomPage(app: Express, distPath: string) {
       .replace(/<meta name="description"[^>]*>/, "")
       .replace("<!--OG-->", meta);
     res.set({ "Cache-Control": "no-store", "Content-Type": "text/html; charset=utf-8" }).send(html);
+  }
+
+  // The canonical room link: /12.
+  app.get("/:roomNumber", (req, res, next) => {
+    if (!/^\d{1,12}$/.test(req.params.roomNumber)) return next();
+    if (!req.accepts("html")) return next();
+    void sendRoomPage(req, res, req.params.roomNumber);
+  });
+
+  // Anything shared earlier keeps working: /c/12 and /c/12-a7f redirect to /12.
+  app.get("/c/:roomId", async (req, res, next) => {
+    if (!req.accepts("html")) return next();
+    const roomId = req.params.roomId;
+    if (/^\d{1,12}$/.test(roomId)) return res.redirect(301, `/${roomId}`);
+    try {
+      const db = ROOM_ID.test(roomId) ? await getDb() : null;
+      if (db) {
+        const [room] = await db.select({ roomNumber: chatRooms.roomNumber })
+          .from(chatRooms).where(eq(chatRooms.id, roomId)).limit(1);
+        if (room) return res.redirect(301, `/${room.roomNumber}`);
+      }
+    } catch {
+      // Fall through and render the page for the id as given.
+    }
+    void sendRoomPage(req, res, roomId);
   });
 }

@@ -34,7 +34,7 @@ pnpm build && pnpm start      # serves dist/index.js and dist/public
 | `GHAREEB_MESSAGE_ENCRYPTION_KEY` | 32 random bytes, base64. **Changing it makes every previously stored message and image unreadable.** Set it once and keep it in the host's secret store. |
 | `PORT` | Listen port, default 3000. |
 | `NODE_ENV` | `production` serves the built client; anything else runs Vite in middleware mode. |
-| `ROOM_LINK_SUFFIX` | `on` (default) hands out `/c/12-a7f`; `off` hands out `/c/12`. Both forms resolve. |
+| `ROOM_LINK_SUFFIX` | empty (default) hands out `/12`; `on` hands out `/12-a7f`. Both forms resolve, and `/c/...` redirects to `/12`. |
 | `RATE_LIMIT_DISABLED` | `1` disables the in-memory limits. Only for isolated test runs. |
 
 There is no account system, no OAuth and no cookie session: a visitor lands straight in a room.

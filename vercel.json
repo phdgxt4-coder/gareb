@@ -18,6 +18,10 @@
       "destination": "/api/index"
     },
     {
+      "source": "/:room(\\d{1,12})",
+      "destination": "/api/index"
+    },
+    {
       "source": "/404",
       "destination": "/api/index"
     }

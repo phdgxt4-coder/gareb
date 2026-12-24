@@ -18,11 +18,12 @@ const newToken = (size = 24) => randomBytes(size).toString("base64url");
 // A short suffix keeps the numbered link from being walked; plain numbers still
 // resolve, so turning it off is one environment variable.
 const SUFFIX_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
-const suffixEnabled = () => process.env.ROOM_LINK_SUFFIX !== "off";
+// Off by default: links are the plain room number. ROOM_LINK_SUFFIX=on adds a short suffix.
+const suffixEnabled = () => process.env.ROOM_LINK_SUFFIX === "on";
 const shortSuffix = () => Array.from(randomBytes(3)).map(byte => SUFFIX_ALPHABET[byte % SUFFIX_ALPHABET.length]).join("");
 
 /** Rooms are keyed by their public slug; a bare number still finds its room. */
-async function resolveRoomId(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, param: string) {
+export async function resolveRoomId(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, param: string) {
   if (!/^\d{1,12}$/.test(param)) return param;
   const [room] = await db.select({ id: chatRooms.id }).from(chatRooms).where(eq(chatRooms.roomNumber, Number(param))).limit(1);
   return room?.id ?? param;

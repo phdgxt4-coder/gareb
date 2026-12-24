@@ -1,0 +1,1 @@
+ALTER TABLE `chat_messages` MODIFY COLUMN `image_mime` varchar(120);

@@ -29616,7 +29616,7 @@ var chatMessages = mysqlTable("chat_messages", {
   senderNumber: int("sender_number").notNull(),
   kind: mysqlEnum("kind", ["text", "image", "file"]).notNull(),
   body: text("body"),
-  imageMime: varchar("image_mime", { length: 32 }),
+  imageMime: varchar("image_mime", { length: 120 }),
   imageBytes: mediumtext("image_bytes"),
   imageByteSize: int("image_byte_size"),
   // Original name of an uploaded file; the payload itself lives in the columns above.
@@ -30063,7 +30063,7 @@ var LIMITS = {
   createRoomPerIp: { max: 30, windowMs: 60 * 6e4 },
   joinPerRoom: { max: 20, windowMs: 10 * 6e4 },
   messagesPerToken: { max: 30, windowMs: 6e4 },
-  imagesPerToken: { max: 6, windowMs: 6e4 },
+  imagesPerToken: { max: 60, windowMs: 6e4 },
   editsPerToken: { max: 30, windowMs: 6e4 }
 };
 

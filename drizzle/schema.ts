@@ -40,7 +40,7 @@ export const chatMessages = mysqlTable("chat_messages", {
   senderNumber: int("sender_number").notNull(),
   kind: mysqlEnum("kind", ["text", "image", "file"]).notNull(),
   body: text("body"),
-  imageMime: varchar("image_mime", { length: 32 }),
+  imageMime: varchar("image_mime", { length: 120 }),
   imageBytes: mediumtext("image_bytes"),
   imageByteSize: int("image_byte_size"),
   // Original name of an uploaded file; the payload itself lives in the columns above.

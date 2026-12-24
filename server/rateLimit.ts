@@ -44,7 +44,7 @@ export const LIMITS = {
   createRoomPerIp: { max: 30, windowMs: 60 * 60_000 },
   joinPerRoom: { max: 20, windowMs: 10 * 60_000 },
   messagesPerToken: { max: 30, windowMs: 60_000 },
-  imagesPerToken: { max: 6, windowMs: 60_000 },
+  imagesPerToken: { max: 60, windowMs: 60_000 },
   editsPerToken: { max: 30, windowMs: 60_000 },
 };
 

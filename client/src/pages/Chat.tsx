@@ -76,7 +76,6 @@ export default function Chat({ roomId }: { roomId: string }) {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
   const [sending, setSending] = useState("");
-  const [veiled, setVeiled] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const initialLoadedRef = useRef(false);
@@ -138,58 +137,16 @@ export default function Chat({ roomId }: { roomId: string }) {
   useEffect(()=>{ if(!room) return; const label = room.retentionMinutes ? (room.retentionMinutes % 60 === 0 ? `${room.retentionMinutes/60} ساعة` : `${room.retentionMinutes} دقيقة`) : "بدون حذف"; document.title = `غريب — ${label}`; return () => { document.title = "غريب — دردشة مؤقتة"; }; },[room]);
   async function endRoom(){ if(!token||!window.confirm("هتقفل الغرفة لكل اللي فيها وتتمسح الرسائل. متأكد؟"))return; setBusy(true); try{ const r=await fetch(`/api/chat/${roomId}`,{method:"DELETE",headers:{"x-chat-token":token}}); if(r.ok||r.status===410){setEnded(true);} else { const d=await r.json().catch(()=>({})); setError(d.error||"تعذر إنهاء الغرفة."); } } catch { setError("تعذر إنهاء الغرفة."); } finally { setBusy(false); } }
   const share=async()=>{try{await navigator.clipboard.writeText(location.href);setCopied(true);setTimeout(()=>setCopied(false),1800);}catch{setError("انسخ الرابط من شريط العنوان.");}};
-  // Screenshot protection. Honest limits: a phone screenshot or a second camera
-  // cannot be stopped by a web page. What this does is (a) hide the conversation
-  // the moment the tab is not the focused, visible one, (b) make print produce
-  // nothing, (c) stop copy, selection, right-click, drag and long-press save, and
-  // (d) stamp a watermark of who is in the room so any capture identifies them.
-  useEffect(() => {
-    const veil = () => setVeiled(true);
-    const unveil = () => setVeiled(false);
-    const onVisible = () => { if (document.hidden) veil(); else unveil(); };
-    const block = (e: Event) => e.preventDefault();
-    const onKey = (e: KeyboardEvent) => {
-      const key = e.key.toLowerCase();
-      if (key === "printscreen" || ((e.ctrlKey || e.metaKey) && ["s", "u", "p"].includes(key))) { e.preventDefault(); setVeiled(true); window.setTimeout(() => setVeiled(false), 400); }
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("blur", veil);
-    window.addEventListener("focus", unveil);
-    window.addEventListener("beforeprint", veil);
-    window.addEventListener("afterprint", unveil);
-    document.addEventListener("keydown", onKey);
-    document.addEventListener("contextmenu", block);
-    document.addEventListener("dragstart", block);
-    document.addEventListener("copy", block);
-    document.addEventListener("cut", block);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("blur", veil);
-      window.removeEventListener("focus", unveil);
-      window.removeEventListener("beforeprint", veil);
-      window.removeEventListener("afterprint", unveil);
-      document.removeEventListener("keydown", onKey);
-      document.removeEventListener("contextmenu", block);
-      document.removeEventListener("dragstart", block);
-      document.removeEventListener("copy", block);
-      document.removeEventListener("cut", block);
-    };
-  }, []);
-  const watermark = useMemo(() => {
-    const label = `غريب ${room?.guestNumber ?? "?"} · غرفة #${roomId}`;
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120"><text x="120" y="64" font-family="system-ui,sans-serif" font-size="13" fill="rgba(233,245,237,.5)" text-anchor="middle" transform="rotate(-18 120 64)">${label}</text></svg>`;
-    return `url("data:image/svg+xml;utf8,${encodeURIComponent(svg)}")`;
-  }, [room?.guestNumber, roomId]);
+  useEffect(()=>{const prevent=(e:KeyboardEvent)=>{if((e.ctrlKey||e.metaKey)&&["s","u","p"].includes(e.key.toLowerCase()))e.preventDefault();};document.addEventListener("keydown",prevent);return()=>document.removeEventListener("keydown",prevent);},[]);
 
   if(ended)return <main className="room-ended" dir="rtl"><div className="ended-card"><div className="ended-icon"><Clock3 size={25}/></div><span className="eyebrow">المساحة انتهت</span><h1>الغرفة دي بقت ذكرى.</h1><p>انتهت مدة الغرفة والرابط مبقاش يفتح.</p><a className="primary-button button-link" href="/">اعمل رابط جديد <ArrowRight size={17}/></a></div></main>;
   if(!token)return <main className="join-page" dir="rtl"><a className="join-brand" href="/">غريب</a>{passwordRequired===null||busy?<div className="join-card"><div className="join-icon"><LockKeyhole size={23}/></div><span className="eyebrow">نتحقق من الرابط</span><h1>{error?"تعذر فتح الغرفة":"لحظة واحدة…"}</h1>{error&&<p className="form-error" role="alert">{error}</p>}</div>:<form className="join-card" onSubmit={join}><div className="join-icon"><LockKeyhole size={23}/></div><span className="eyebrow">وصل لك رابط دعوة</span><h1>ادخل المساحة</h1><p>الغرفة محمية بكلمة مرور. اكتبها للمتابعة.</p><label className="password-wrap join-password"><LockKeyhole size={15}/><input value={password} onChange={e=>setPassword(e.target.value)} type="password" placeholder="كلمة المرور" autoComplete="current-password" required/></label>{error&&<p className="form-error" role="alert">{error}</p>}<button className="primary-button" disabled={busy}>{busy?"بندخّلك…":<>ادخل الشات <ArrowRight size={17}/></>}</button></form>}</main>;
 
   return <main className="chat-shell chat-v2" dir="rtl">
-    {veiled && <div className="veil" role="status"><div><LockKeyhole size={26} /><b>المحتوى متخفي</b><span>ارجع للتاب عشان تشوف الشات.</span></div></div>}
     <header className="chat-header"><a className="chat-brand" href="/">غريب</a><div className="room-title"><span className="live-indicator"/><div><b>غرفة سرية</b><small>أنت غريب {room?.guestNumber||"…"}</small></div></div><button className="members-button" onClick={()=>setMembersOpen(!membersOpen)}><Users size={16}/><span>{presence.online || 1}</span><span>متصل</span></button><button className="share-button" onClick={share}>{copied?<Check size={15}/>:<span>نسخ الرابط</span>}</button></header>
     {membersOpen&&<aside className="members-panel"><div className="members-head"><b>الموجودين دلوقتي</b><button onClick={()=>setMembersOpen(false)}><X size={17}/></button></div><div className="member-total">{presence.online} متصل · {presence.total} دخلوا الغرفة من الأول</div>{members.map(m=><div className="member-row" key={m.guestNumber}><span className="member-avatar">غ</span><b>غريب {m.guestNumber}</b><small>متصل</small></div>)}{room?.isCreator&&<button className="end-room-button" onClick={()=>void endRoom()} disabled={busy}>إنهاء الغرفة ومسح كل حاجة</button>}</aside>}
     <div className="room-meta"><div className="meta-pill"><Clock3 size={14}/><span>{remaining}</span></div><span className="meta-separator"/><span className="meta-note">{room?.retentionMinutes?"تنتهي الرسائل حسب المدة المختارة":"الاحتفاظ بدون حذف تلقائي"}</span><span className="meta-lock"><LockKeyhole size={13}/> خاص</span></div>
-    <section className="message-area" ref={scrollRef} aria-live="polite"><div className="watermark" aria-hidden="true" style={{ backgroundImage: watermark }} />{offline&&<div className="offline-banner">الاتصال اتقطع… بنحاول نرجع تاني.</div>}{hasOlder&&<button className="older-button" onClick={loadOlder}>تحميل رسائل أقدم</button>}<div className="day-divider"><span>بداية الحكاية</span></div><div className="system-note"><ShieldCheck size={15}/><p>أهلًا يا <b>غريب {room?.guestNumber||"…"}</b>. نصوص وملفات، والأعضاء ظاهرين لكل المشاركين.</p></div>
+    <section className="message-area" ref={scrollRef} aria-live="polite">{offline&&<div className="offline-banner">الاتصال اتقطع… بنحاول نرجع تاني.</div>}{hasOlder&&<button className="older-button" onClick={loadOlder}>تحميل رسائل أقدم</button>}<div className="day-divider"><span>بداية الحكاية</span></div><div className="system-note"><ShieldCheck size={15}/><p>أهلًا يا <b>غريب {room?.guestNumber||"…"}</b>. نصوص وملفات، والأعضاء ظاهرين لكل المشاركين.</p></div>
     {messages.map(m=><article className={`message-row ${m.senderNumber===room?.guestNumber?"mine":""}`} key={m.id}><div className="message-avatar">غ</div><div className="message-content"><div className="message-byline"><b>غريب {m.senderNumber}</b><time>{new Date(m.createdAt).toLocaleTimeString("ar-EG",{hour:"2-digit",minute:"2-digit"})}{m.editedAt?" · عُدّلت":""}</time></div><div className={`bubble ${m.kind==="image"?"image-bubble":""}`}>{m.replyPreview&&<div className="reply-quote"><b>رد على غريب {m.replyToNumber}</b><span>{m.replyPreview}</span></div>}{m.kind==="text"?<p>{m.body}</p>:<MediaMessage message={m} roomId={roomId} token={token}/>}</div><div className="message-actions"><button title="رد" onClick={()=>{setReplyTarget(m);setEditingId(null);}}><Reply size={14}/></button>{m.senderNumber===room?.guestNumber&&m.kind==="text"&&<button title="تعديل" onClick={()=>{setEditingId(m.id);setDraft(m.body||"");setReplyTarget(null);}}><Pencil size={13}/></button>}{m.senderNumber===room?.guestNumber&&<button title="حذف" onClick={()=>void deleteMessage(m.id)}><Trash2 size={13}/></button>}</div></div></article>)}
     {messages.length===0&&<div className="empty-chat"><div className="empty-bubble"><MessageCircle size={21}/></div><b>مستنيين أول كلمة</b><span>العد يبدأ مع أول رسالة.</span></div>}</section>
     <div className="chat-bottom"><div className="privacy-reminder"><ShieldCheck size={14}/><span>نصوص وملفات · {members.length} مشارك</span></div>{error&&<div className="chat-flash" role="status">{error}<button onClick={()=>setError("")}><X size={14}/></button></div>}{(replyTarget||editingId!==null)&&<div className="compose-context"><span>{editingId!==null?"تعديل رسالتك":<>رد على غريب {replyTarget?.senderNumber}: {replyTarget?.kind==="image"?"صورة":replyTarget?.kind==="file"?"ملف":replyTarget?.body}</>}</span><button onClick={()=>{setReplyTarget(null);setEditingId(null);setDraft("");}}><X size={15}/></button></div>}<form className="composer" onSubmit={submitText}><input ref={fileRef} className="file-input" type="file" multiple onChange={e=>void sendFiles(e.target.files)}/><button className="attach-button" type="button" onClick={()=>fileRef.current?.click()} disabled={busy} aria-label="إرسال صورة"><ImagePlus size={20}/></button><textarea value={draft} onChange={e=>setDraft(e.target.value.slice(0,4000))} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();e.currentTarget.form?.requestSubmit();}}} placeholder={editingId!==null?"عدّل رسالتك…":"اكتب رسالتك هنا…"} rows={1} maxLength={4000}/><button className="send-button" type="submit" disabled={busy||!draft.trim()} aria-label={editingId!==null?"حفظ التعديل":"إرسال الرسالة"}>{editingId!==null?<Check size={17}/>:<Send size={18}/>}</button></form><div className="composer-foot"><span>{sending ? `بيبعت ${sending}…` : ""}</span><span>كل ملف حتى 3 م.ب · 20 ملف في المرة · {presence.total>0?`${presence.total} دخلوا`:""}</span><span>لقطات الشاشة لا يمكن منعها على جهازك</span></div></div>

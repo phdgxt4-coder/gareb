@@ -17,6 +17,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: Deploy the primary site
-        run: npx --yes netlify-cli@latest deploy --prod --dir dist/public --functions netlify/functions --site a31ee6e9-539a-43c7-b469-d3da34d7de2b
+        run: npx --yes netlify-cli@latest deploy --prod --dir dist/public --functions netlify/functions --site 96b3ee3b-3d1a-4e62-b654-0913e30c4c2a
         env:
           NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}

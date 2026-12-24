@@ -14,7 +14,6 @@ const MAX_MEDIA_BYTES = 3 * 1024 * 1024;
 const MAX_FILE_BYTES = 250 * 1024 * 1024;
 const MAX_PART_BYTES = 2_500_000;
 const MAX_PARTS = Math.ceil(MAX_FILE_BYTES / MAX_PART_BYTES);
-const MAX_FILES_PER_SEND = 20;
 const MAX_TEXT_CHARS = 4000;
 // Per-room ceilings: they bound how much one shared link can cost the database.
 const MAX_MESSAGES_PER_ROOM = 3000;

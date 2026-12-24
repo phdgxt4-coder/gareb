@@ -158,6 +158,9 @@ export default function Chat({ roomId }: { roomId: string }) {
     const query = mode === "recent" ? "?recent=1" : "";
     const response = await fetch(`/api/chat/${roomId}/messages${query}`, { headers: { "x-chat-token": currentToken }, cache: "no-store" });
     if (response.status === 410 || response.status === 404) { setEnded(true); return; }
+    // A token left over from an older room with the same number is worthless:
+    // drop it and let the join flow run again instead of showing an empty room.
+    if (response.status === 401) { sessionStorage.removeItem(`ghareeb:${roomId}`); setToken(""); setError(""); return; }
     if (!response.ok) throw new Error("تعذر الاتصال بالغرفة.");
     const data = await response.json() as { room: RoomState; messages: ChatMessage[]; hasMore: boolean; members: Presence };
     setRoom(data.room); setHasOlder(data.hasMore); if (data.members) setPresence(data.members); setOffline(false);

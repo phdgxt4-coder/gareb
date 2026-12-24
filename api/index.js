@@ -30333,7 +30333,10 @@ function registerChatRoutes(app) {
           startedAt: access.room.startedAt,
           expiresAt: access.room.expiresAt,
           retentionMinutes: access.room.retentionMinutes,
-          isCreator: Boolean(access.room.creatorToken) && access.room.creatorToken === access.token
+          isCreator: Boolean(access.room.creatorToken) && access.room.creatorToken === access.token,
+          mediaBytesUsed: access.room.imageBytesTotal,
+          mediaLimitBytes: MAX_ROOM_IMAGE_BYTES,
+          maxFileBytes: MAX_FILE_BYTES
         },
         members: { online: Number(presence?.online ?? 0), total: access.room.guestCount },
         messages: messages.map((message) => ({ ...message, body: decryptMessage(message.body), replyPreview: decryptMessage(message.replyPreview), media: message.kind === "text" ? null : `/api/chat/${access.room.id}/media/${message.id}` })),

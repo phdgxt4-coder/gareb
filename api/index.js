@@ -29610,6 +29610,24 @@ var chatParticipants = mysqlTable("chat_participants", {
   joinedAt: timestamp("joined_at").defaultNow().notNull(),
   lastSeenAt: timestamp("last_seen_at").defaultNow().notNull()
 }, (table) => [index("chat_participants_room_idx").on(table.roomId)]);
+var uploadSessions = mysqlTable("upload_sessions", {
+  id: varchar("id", { length: 40 }).primaryKey(),
+  roomId: varchar("room_id", { length: 48 }).notNull().references(() => chatRooms.id, { onDelete: "cascade" }),
+  token: varchar("token", { length: 64 }).notNull(),
+  fileName: varchar("file_name", { length: 180 }).notNull(),
+  mime: varchar("mime", { length: 120 }).notNull(),
+  totalSize: int("total_size").notNull(),
+  partCount: int("part_count").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  completedAt: timestamp("completed_at")
+}, (table) => [index("upload_sessions_room_idx").on(table.roomId)]);
+var mediaParts = mysqlTable("media_parts", {
+  id: int("id").autoincrement().primaryKey(),
+  uploadId: varchar("upload_id", { length: 40 }).notNull().references(() => uploadSessions.id, { onDelete: "cascade" }),
+  idx: int("idx").notNull(),
+  bytes: mediumtext("bytes").notNull(),
+  size: int("size").notNull()
+}, (table) => [uniqueIndex("media_parts_upload_idx_unique").on(table.uploadId, table.idx)]);
 var chatMessages = mysqlTable("chat_messages", {
   id: int("id").autoincrement().primaryKey(),
   roomId: varchar("room_id", { length: 48 }).notNull().references(() => chatRooms.id, { onDelete: "cascade" }),
@@ -29621,6 +29639,8 @@ var chatMessages = mysqlTable("chat_messages", {
   imageByteSize: int("image_byte_size"),
   // Original name of an uploaded file; the payload itself lives in the columns above.
   fileName: varchar("file_name", { length: 180 }),
+  // Set when the file was uploaded in parts; the bytes live in media_parts.
+  uploadId: varchar("upload_id", { length: 40 }),
   editedAt: timestamp("edited_at"),
   replyToId: int("reply_to_id"),
   replyToNumber: int("reply_to_number"),
@@ -30070,9 +30090,12 @@ var LIMITS = {
 // server/chatApi.ts
 var MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 var MAX_MEDIA_BYTES = 3 * 1024 * 1024;
+var MAX_FILE_BYTES = 50 * 1024 * 1024;
+var MAX_PART_BYTES = 25e5;
+var MAX_PARTS = Math.ceil(MAX_FILE_BYTES / MAX_PART_BYTES);
 var MAX_TEXT_CHARS = 4e3;
 var MAX_MESSAGES_PER_ROOM = 3e3;
-var MAX_ROOM_IMAGE_BYTES = 60 * 1024 * 1024;
+var MAX_ROOM_IMAGE_BYTES = 250 * 1024 * 1024;
 var PRESENCE_WINDOW_MS = 9e4;
 var IMAGE_TYPES = /* @__PURE__ */ new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 var INLINE_TYPES = /* @__PURE__ */ new Set([...IMAGE_TYPES, "video/mp4", "video/webm", "video/quicktime", "audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/webm", "audio/aac"]);
@@ -30418,7 +30441,8 @@ function registerChatRoutes(app) {
         const bytes = Buffer.from(base64, "base64");
         if (bytes.length < 1 || bytes.length > MAX_MEDIA_BYTES) return fail(res, 413, "\u0623\u0643\u0628\u0631 \u062D\u062C\u0645 \u0644\u0644\u0645\u0644\u0641 3 \u0645\u064A\u063A\u0627\u0628\u0627\u064A\u062A.");
         if (access.room.imageBytesTotal + bytes.length > MAX_ROOM_IMAGE_BYTES) return fail(res, 409, "\u0627\u0644\u063A\u0631\u0641\u0629 \u0648\u0635\u0644\u062A \u0644\u062D\u062F \u0627\u0644\u0645\u0633\u0627\u062D\u0629 \u0627\u0644\u0645\u0633\u0645\u0648\u062D \u0628\u0647\u0627. \u0627\u0639\u0645\u0644 \u063A\u0631\u0641\u0629 \u062C\u062F\u064A\u062F\u0629.");
-        const storedMime = IMAGE_TYPES.has(claimedMime) ? imageKind(bytes) ?? "application/octet-stream" : claimedMime;
+        const sniffed = imageKind(bytes);
+        const storedMime = sniffed ?? claimedMime;
         const fileName = cleanFileName(req.body?.fileName);
         await access.db.transaction(async (tx) => {
           const [locked] = await tx.select().from(chatRooms).where(eq(chatRooms.id, access.room.id)).limit(1).for("update");
@@ -30443,7 +30467,7 @@ function registerChatRoutes(app) {
           await tx.insert(chatMessages).values({
             roomId: locked.id,
             senderNumber: access.member.guestNumber,
-            kind: "file",
+            kind: sniffed ? "image" : "file",
             imageMime: storedMime,
             imageBytes: encryptMessage(bytes.toString("base64")),
             imageByteSize: bytes.length,
@@ -30513,14 +30537,112 @@ function registerChatRoutes(app) {
       fail(res, 500, "\u062A\u0639\u0630\u0631 \u0625\u0646\u0647\u0627\u0621 \u0627\u0644\u063A\u0631\u0641\u0629.");
     }
   });
+  app.post("/api/chat/:roomId/uploads", async (req, res) => {
+    try {
+      const access = await roomAndMember(req, res);
+      if (!access) return;
+      const open = limit(`upload:${access.token}`, 120, 6e4);
+      if (!open.ok) return tooMany(res, open.retryAfterSeconds, "\u0628\u062A\u0631\u0641\u0639 \u0645\u0644\u0641\u0627\u062A \u0643\u062A\u064A\u0631 \u0628\u0633\u0631\u0639\u0629. \u0627\u0633\u062A\u0646\u0649 \u0634\u0648\u064A\u0629.");
+      const size = Number(req.body?.size);
+      const parts = Number(req.body?.parts);
+      if (!Number.isSafeInteger(size) || size < 1 || size > MAX_FILE_BYTES) return fail(res, 413, "\u0623\u0643\u0628\u0631 \u062D\u062C\u0645 \u0644\u0644\u0645\u0644\u0641 50 \u0645\u064A\u063A\u0627\u0628\u0627\u064A\u062A.");
+      if (!Number.isSafeInteger(parts) || parts < 1 || parts > MAX_PARTS) return fail(res, 400, "\u0639\u062F\u062F \u0627\u0644\u0623\u062C\u0632\u0627\u0621 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D.");
+      if (access.room.imageBytesTotal + size > MAX_ROOM_IMAGE_BYTES) return fail(res, 409, "\u0627\u0644\u063A\u0631\u0641\u0629 \u0648\u0635\u0644\u062A \u0644\u062D\u062F \u0627\u0644\u0645\u0633\u0627\u062D\u0629 \u0627\u0644\u0645\u0633\u0645\u0648\u062D \u0628\u0647\u0627.");
+      const rawMime = typeof req.body?.mimeType === "string" ? req.body.mimeType.trim().toLowerCase().slice(0, 120) : "";
+      const mime = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(rawMime) ? rawMime : "application/octet-stream";
+      const uploadId = newToken(18);
+      await access.db.insert(uploadSessions).values({ id: uploadId, roomId: access.room.id, token: access.token, fileName: cleanFileName(req.body?.fileName), mime, totalSize: size, partCount: parts });
+      res.status(201).json({ uploadId, parts });
+    } catch (error) {
+      console.error("Open upload failed:", error instanceof Error ? error.message : "unknown");
+      fail(res, 500, "\u062A\u0639\u0630\u0631 \u0628\u062F\u0621 \u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641.");
+    }
+  });
+  app.put("/api/chat/:roomId/uploads/:uploadId/:index", async (req, res) => {
+    try {
+      const access = await roomAndMember(req, res);
+      if (!access) return;
+      const [session] = await access.db.select().from(uploadSessions).where(and(eq(uploadSessions.id, req.params.uploadId), eq(uploadSessions.roomId, access.room.id), eq(uploadSessions.token, access.token))).limit(1);
+      if (!session || session.completedAt) return fail(res, 404, "\u0627\u0644\u0631\u0641\u0639 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F.");
+      const index2 = Number(req.params.index);
+      if (!Number.isSafeInteger(index2) || index2 < 0 || index2 >= session.partCount) return fail(res, 400, "\u0631\u0642\u0645 \u0627\u0644\u062C\u0632\u0621 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D.");
+      const data = req.body?.data;
+      if (typeof data !== "string") return fail(res, 400, "\u0627\u0644\u062C\u0632\u0621 \u0644\u0645 \u064A\u0648\u0635\u0644 \u0643\u0627\u0645\u0644\u064B\u0627.");
+      const bytes = Buffer.from(data, "base64");
+      if (bytes.length < 1 || bytes.length > MAX_PART_BYTES) return fail(res, 413, "\u062D\u062C\u0645 \u0627\u0644\u062C\u0632\u0621 \u0623\u0643\u0628\u0631 \u0645\u0646 \u0627\u0644\u0645\u0633\u0645\u0648\u062D.");
+      await access.db.insert(mediaParts).values({ uploadId: session.id, idx: index2, bytes: encryptMessage(bytes.toString("base64")), size: bytes.length }).onDuplicateKeyUpdate({ set: { bytes: encryptMessage(bytes.toString("base64")), size: bytes.length } });
+      res.json({ ok: true, index: index2 });
+    } catch (error) {
+      console.error("Upload part failed:", error instanceof Error ? error.message : "unknown");
+      fail(res, 500, "\u062A\u0639\u0630\u0631 \u0631\u0641\u0639 \u0627\u0644\u062C\u0632\u0621.");
+    }
+  });
+  app.post("/api/chat/:roomId/uploads/:uploadId/complete", async (req, res) => {
+    try {
+      const access = await roomAndMember(req, res);
+      if (!access) return;
+      const [session] = await access.db.select().from(uploadSessions).where(and(eq(uploadSessions.id, req.params.uploadId), eq(uploadSessions.roomId, access.room.id), eq(uploadSessions.token, access.token))).limit(1);
+      if (!session || session.completedAt) return fail(res, 404, "\u0627\u0644\u0631\u0641\u0639 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F.");
+      const stored = await access.db.select({ idx: mediaParts.idx, size: mediaParts.size }).from(mediaParts).where(eq(mediaParts.uploadId, session.id));
+      if (stored.length !== session.partCount) return fail(res, 409, "\u0641\u064A \u0623\u062C\u0632\u0627\u0621 \u0646\u0627\u0642\u0635\u0629. \u0627\u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641 \u062A\u0627\u0646\u064A.");
+      const total = stored.reduce((sum, part) => sum + part.size, 0);
+      if (total !== session.totalSize) return fail(res, 409, "\u062D\u062C\u0645 \u0627\u0644\u0645\u0644\u0641 \u0645\u0634 \u0645\u0637\u0627\u0628\u0642. \u0627\u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641 \u062A\u0627\u0646\u064A.");
+      const isImage = session.mime.startsWith("image/") && !session.mime.includes("svg");
+      const kind = isImage ? "image" : "file";
+      const now = /* @__PURE__ */ new Date();
+      const messageId = await access.db.transaction(async (tx) => {
+        const [locked] = await tx.select().from(chatRooms).where(eq(chatRooms.id, access.room.id)).limit(1).for("update");
+        if (!locked || locked.expiresAt && locked.expiresAt.getTime() <= Date.now()) throw new Error("ROOM_EXPIRED");
+        if (locked.imageBytesTotal + total > MAX_ROOM_IMAGE_BYTES) throw new Error("ROOM_IMAGE_CAP");
+        if (locked.messageCount >= MAX_MESSAGES_PER_ROOM) throw new Error("ROOM_FULL");
+        const expiresAt = locked.expiresAt ?? (locked.retentionMinutes === null ? null : new Date(Date.now() + locked.retentionMinutes * 6e4));
+        await tx.update(chatRooms).set({ startedAt: locked.startedAt ?? now, expiresAt, messageCount: locked.messageCount + 1, imageBytesTotal: locked.imageBytesTotal + total }).where(eq(chatRooms.id, locked.id));
+        const [inserted] = await tx.insert(chatMessages).values({
+          roomId: locked.id,
+          senderNumber: access.member.guestNumber,
+          kind,
+          imageMime: session.mime,
+          imageByteSize: total,
+          fileName: session.fileName,
+          uploadId: session.id
+        });
+        await tx.update(uploadSessions).set({ completedAt: now }).where(eq(uploadSessions.id, session.id));
+        return Number(inserted.insertId);
+      });
+      res.status(201).json({ ok: true, messageId });
+    } catch (error) {
+      if (error instanceof Error && error.message === "ROOM_EXPIRED") return fail(res, 410, "\u0627\u0646\u062A\u0647\u0649 \u0648\u0642\u062A \u0647\u0630\u0647 \u0627\u0644\u063A\u0631\u0641\u0629.");
+      if (error instanceof Error && error.message === "ROOM_IMAGE_CAP") return fail(res, 409, "\u0627\u0644\u063A\u0631\u0641\u0629 \u0648\u0635\u0644\u062A \u0644\u062D\u062F \u0627\u0644\u0645\u0633\u0627\u062D\u0629 \u0627\u0644\u0645\u0633\u0645\u0648\u062D \u0628\u0647\u0627.");
+      if (error instanceof Error && error.message === "ROOM_FULL") return fail(res, 409, "\u0627\u0644\u063A\u0631\u0641\u0629 \u0648\u0635\u0644\u062A \u0644\u062D\u062F \u0627\u0644\u0631\u0633\u0627\u0626\u0644. \u0627\u0639\u0645\u0644 \u063A\u0631\u0641\u0629 \u062C\u062F\u064A\u062F\u0629.");
+      console.error("Complete upload failed:", error instanceof Error ? error.message : "unknown");
+      fail(res, 500, "\u062A\u0639\u0630\u0631 \u0625\u0646\u0647\u0627\u0621 \u0631\u0641\u0639 \u0627\u0644\u0645\u0644\u0641.");
+    }
+  });
+  app.delete("/api/chat/:roomId/uploads/:uploadId", async (req, res) => {
+    try {
+      const access = await roomAndMember(req, res);
+      if (!access) return;
+      await access.db.delete(uploadSessions).where(and(eq(uploadSessions.id, req.params.uploadId), eq(uploadSessions.roomId, access.room.id), eq(uploadSessions.token, access.token)));
+      res.json({ ok: true });
+    } catch (error) {
+      console.error("Abort upload failed:", error instanceof Error ? error.message : "unknown");
+      fail(res, 500, "\u062A\u0639\u0630\u0631 \u0625\u0644\u063A\u0627\u0621 \u0627\u0644\u0631\u0641\u0639.");
+    }
+  });
   app.get("/api/chat/:roomId/media/:messageId", async (req, res) => {
     try {
       const access = await roomAndMember(req, res);
       if (!access) return;
       const messageId = Number(req.params.messageId);
-      if (!Number.isSafeInteger(messageId) || messageId < 1) return fail(res, 404, "\u0627\u0644\u0635\u0648\u0631\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629.");
-      const [message] = await access.db.select({ imageBytes: chatMessages.imageBytes, imageMime: chatMessages.imageMime, fileName: chatMessages.fileName }).from(chatMessages).where(and(eq(chatMessages.id, messageId), eq(chatMessages.roomId, access.room.id), inArray(chatMessages.kind, ["image", "file"]))).limit(1);
-      if (!message?.imageBytes || !message.imageMime) return fail(res, 404, "\u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F.");
+      if (!Number.isSafeInteger(messageId) || messageId < 1) return fail(res, 404, "\u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F.");
+      const [message] = await access.db.select({
+        imageBytes: chatMessages.imageBytes,
+        imageMime: chatMessages.imageMime,
+        fileName: chatMessages.fileName,
+        uploadId: chatMessages.uploadId,
+        imageByteSize: chatMessages.imageByteSize
+      }).from(chatMessages).where(and(eq(chatMessages.id, messageId), eq(chatMessages.roomId, access.room.id), inArray(chatMessages.kind, ["image", "file"]))).limit(1);
+      if (!message?.imageMime) return fail(res, 404, "\u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F.");
       const inline = INLINE_TYPES.has(message.imageMime);
       const disposition = inline ? "inline" : `attachment; filename="${encodeURIComponent(message.fileName ?? "file")}"`;
       res.set({
@@ -30530,18 +30652,47 @@ function registerChatRoutes(app) {
         "Cache-Control": "private, no-store, max-age=0",
         "X-Content-Type-Options": "nosniff"
       });
-      const plaintext = decryptMessage(message.imageBytes);
-      if (!plaintext) return fail(res, 404, "\u0627\u0644\u0635\u0648\u0631\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629.");
+      if (message.uploadId) {
+        const total = message.imageByteSize ?? 0;
+        const from = Math.max(0, Number(req.query.from) || 0);
+        const limitBytes = 35e5;
+        if (from >= total) return fail(res, 416, "\u0627\u0646\u062A\u0647\u0649 \u0627\u0644\u0645\u0644\u0641.");
+        const rows = await access.db.select({ idx: mediaParts.idx, bytes: mediaParts.bytes, size: mediaParts.size }).from(mediaParts).where(eq(mediaParts.uploadId, message.uploadId)).orderBy(asc(mediaParts.idx));
+        const chunks = [];
+        let cursor = 0;
+        let served = 0;
+        for (const row of rows) {
+          const plaintext2 = decryptMessage(row.bytes);
+          if (!plaintext2) continue;
+          const buffer = Buffer.from(plaintext2, "base64");
+          const partStart = cursor;
+          const partEnd = cursor + buffer.length;
+          cursor = partEnd;
+          if (partEnd <= from) continue;
+          const sliceStart = Math.max(0, from - partStart);
+          const slice = buffer.subarray(sliceStart, sliceStart + (limitBytes - served));
+          chunks.push(slice);
+          served += slice.length;
+          if (served >= limitBytes) break;
+        }
+        const body = Buffer.concat(chunks);
+        res.set({ "Content-Range": `bytes ${from}-${from + body.length - 1}/${total}`, "Accept-Ranges": "bytes" });
+        res.status(206).send(body);
+        return;
+      }
+      const plaintext = message.imageBytes ? decryptMessage(message.imageBytes) : null;
+      if (!plaintext) return fail(res, 404, "\u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F.");
       res.send(Buffer.from(plaintext, "base64"));
     } catch (error) {
-      console.error("Read chat image failed:", error instanceof Error ? error.message : "unknown");
-      fail(res, 500, "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u0635\u0648\u0631\u0629.");
+      console.error("Read chat media failed:", error instanceof Error ? error.message : "unknown");
+      fail(res, 500, "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u0645\u0644\u0641.");
     }
   });
   app.get("/api/cron/cleanup", async (_req, res) => {
     try {
       const db = await getDb();
       if (!db) return res.status(503).json({ ok: false });
+      await db.delete(uploadSessions).where(and(isNull(uploadSessions.completedAt), lt(uploadSessions.createdAt, new Date(Date.now() - 2 * 60 * 6e4))));
       const [gone] = await db.delete(chatRooms).where(lt(chatRooms.expiresAt, /* @__PURE__ */ new Date()));
       res.set("Cache-Control", "no-store").json({ ok: true, removed: gone.affectedRows ?? 0 });
     } catch (error) {

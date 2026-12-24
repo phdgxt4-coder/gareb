@@ -1,7 +1,7 @@
 import type { Express, Request, Response } from "express";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { and, asc, desc, eq, gt, gte, inArray, lt, sql } from "drizzle-orm";
-import { chatMessages, chatParticipants, chatRooms, roomSequence } from "../drizzle/schema";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, sql } from "drizzle-orm";
+import { chatMessages, chatParticipants, chatRooms, mediaParts, roomSequence, uploadSessions } from "../drizzle/schema";
 import { getDb } from "./db";
 import { decryptMessage, encryptMessage } from "./messageCrypto";
 import { LIMITS, clientIp, limit } from "./rateLimit";
@@ -10,11 +10,15 @@ const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 // Any file type, same per-file ceiling as an image: the host refuses bodies over
 // 4.5 MB, so one file per request keeps uploads inside that limit.
 const MAX_MEDIA_BYTES = 3 * 1024 * 1024;
+// A file sent in parts: each part stays under the host body limit, the whole file may be large.
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
+const MAX_PART_BYTES = 2_500_000;
+const MAX_PARTS = Math.ceil(MAX_FILE_BYTES / MAX_PART_BYTES);
 const MAX_FILES_PER_SEND = 20;
 const MAX_TEXT_CHARS = 4000;
 // Per-room ceilings: they bound how much one shared link can cost the database.
 const MAX_MESSAGES_PER_ROOM = 3000;
-const MAX_ROOM_IMAGE_BYTES = 60 * 1024 * 1024;
+const MAX_ROOM_IMAGE_BYTES = 250 * 1024 * 1024;
 // A member counts as present while their tab is polling; the poll runs every ~3s.
 const PRESENCE_WINDOW_MS = 90_000;
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
@@ -394,7 +398,10 @@ export function registerChatRoutes(app: Express) {
         if (bytes.length < 1 || bytes.length > MAX_MEDIA_BYTES) return fail(res, 413, "أكبر حجم للملف 3 ميغابايت.");
         if (access.room.imageBytesTotal + bytes.length > MAX_ROOM_IMAGE_BYTES) return fail(res, 409, "الغرفة وصلت لحد المساحة المسموح بها. اعمل غرفة جديدة.");
         // A picture keeps its picture type; everything else is handed back as a download.
-        const storedMime = IMAGE_TYPES.has(claimedMime) ? (imageKind(bytes) ?? "application/octet-stream") : claimedMime;
+        // Whatever the browser called it, real picture bytes are stored as a picture
+        // so the other side always sees it inline instead of a download card.
+        const sniffed = imageKind(bytes);
+        const storedMime = sniffed ?? claimedMime;
         const fileName = cleanFileName(req.body?.fileName);
         await access.db.transaction(async tx => {
           const [locked] = await tx.select().from(chatRooms).where(eq(chatRooms.id, access.room.id)).limit(1).for("update");
@@ -417,7 +424,7 @@ export function registerChatRoutes(app: Express) {
             replyPreview = parent.kind === "image" ? "صورة" : parent.kind === "file" ? "ملف" : (decryptMessage(parent.body) || "").slice(0, 240);
           }
           await tx.insert(chatMessages).values({
-            roomId: locked.id, senderNumber: access.member.guestNumber, kind: "file",
+            roomId: locked.id, senderNumber: access.member.guestNumber, kind: sniffed ? "image" : "file",
             imageMime: storedMime, imageBytes: encryptMessage(bytes.toString("base64")), imageByteSize: bytes.length,
             fileName, replyToId, replyToNumber, replyPreview: replyPreview === null ? null : encryptMessage(replyPreview),
           });
@@ -488,15 +495,113 @@ export function registerChatRoutes(app: Express) {
     }
   });
 
+  // A large file arrives in parts so no single request hits the host's body limit.
+  app.post("/api/chat/:roomId/uploads", async (req, res) => {
+    try {
+      const access = await roomAndMember(req, res);
+      if (!access) return;
+      const open = limit(`upload:${access.token}`, 120, 60_000);
+      if (!open.ok) return tooMany(res, open.retryAfterSeconds, "بترفع ملفات كتير بسرعة. استنى شوية.");
+      const size = Number(req.body?.size);
+      const parts = Number(req.body?.parts);
+      if (!Number.isSafeInteger(size) || size < 1 || size > MAX_FILE_BYTES) return fail(res, 413, "أكبر حجم للملف 50 ميغابايت.");
+      if (!Number.isSafeInteger(parts) || parts < 1 || parts > MAX_PARTS) return fail(res, 400, "عدد الأجزاء غير صحيح.");
+      if (access.room.imageBytesTotal + size > MAX_ROOM_IMAGE_BYTES) return fail(res, 409, "الغرفة وصلت لحد المساحة المسموح بها.");
+      const rawMime = typeof req.body?.mimeType === "string" ? req.body.mimeType.trim().toLowerCase().slice(0, 120) : "";
+      const mime = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(rawMime) ? rawMime : "application/octet-stream";
+      const uploadId = newToken(18);
+      await access.db.insert(uploadSessions).values({ id: uploadId, roomId: access.room.id, token: access.token, fileName: cleanFileName(req.body?.fileName), mime, totalSize: size, partCount: parts });
+      res.status(201).json({ uploadId, parts });
+    } catch (error) {
+      console.error("Open upload failed:", error instanceof Error ? error.message : "unknown");
+      fail(res, 500, "تعذر بدء رفع الملف.");
+    }
+  });
+
+  app.put("/api/chat/:roomId/uploads/:uploadId/:index", async (req, res) => {
+    try {
+      const access = await roomAndMember(req, res);
+      if (!access) return;
+      const [session] = await access.db.select().from(uploadSessions)
+        .where(and(eq(uploadSessions.id, req.params.uploadId), eq(uploadSessions.roomId, access.room.id), eq(uploadSessions.token, access.token))).limit(1);
+      if (!session || session.completedAt) return fail(res, 404, "الرفع غير موجود.");
+      const index = Number(req.params.index);
+      if (!Number.isSafeInteger(index) || index < 0 || index >= session.partCount) return fail(res, 400, "رقم الجزء غير صحيح.");
+      const data = req.body?.data;
+      if (typeof data !== "string") return fail(res, 400, "الجزء لم يوصل كاملًا.");
+      const bytes = Buffer.from(data, "base64");
+      if (bytes.length < 1 || bytes.length > MAX_PART_BYTES) return fail(res, 413, "حجم الجزء أكبر من المسموح.");
+      await access.db.insert(mediaParts).values({ uploadId: session.id, idx: index, bytes: encryptMessage(bytes.toString("base64")), size: bytes.length })
+        .onDuplicateKeyUpdate({ set: { bytes: encryptMessage(bytes.toString("base64")), size: bytes.length } });
+      res.json({ ok: true, index });
+    } catch (error) {
+      console.error("Upload part failed:", error instanceof Error ? error.message : "unknown");
+      fail(res, 500, "تعذر رفع الجزء.");
+    }
+  });
+
+  app.post("/api/chat/:roomId/uploads/:uploadId/complete", async (req, res) => {
+    try {
+      const access = await roomAndMember(req, res);
+      if (!access) return;
+      const [session] = await access.db.select().from(uploadSessions)
+        .where(and(eq(uploadSessions.id, req.params.uploadId), eq(uploadSessions.roomId, access.room.id), eq(uploadSessions.token, access.token))).limit(1);
+      if (!session || session.completedAt) return fail(res, 404, "الرفع غير موجود.");
+      const stored = await access.db.select({ idx: mediaParts.idx, size: mediaParts.size }).from(mediaParts).where(eq(mediaParts.uploadId, session.id));
+      if (stored.length !== session.partCount) return fail(res, 409, "في أجزاء ناقصة. ارفع الملف تاني.");
+      const total = stored.reduce((sum, part) => sum + part.size, 0);
+      if (total !== session.totalSize) return fail(res, 409, "حجم الملف مش مطابق. ارفع الملف تاني.");
+      const isImage = session.mime.startsWith("image/") && !session.mime.includes("svg");
+      const kind = isImage ? "image" as const : "file" as const;
+      const now = new Date();
+      const messageId = await access.db.transaction(async tx => {
+        const [locked] = await tx.select().from(chatRooms).where(eq(chatRooms.id, access.room.id)).limit(1).for("update");
+        if (!locked || (locked.expiresAt && locked.expiresAt.getTime() <= Date.now())) throw new Error("ROOM_EXPIRED");
+        if (locked.imageBytesTotal + total > MAX_ROOM_IMAGE_BYTES) throw new Error("ROOM_IMAGE_CAP");
+        if (locked.messageCount >= MAX_MESSAGES_PER_ROOM) throw new Error("ROOM_FULL");
+        const expiresAt = locked.expiresAt ?? (locked.retentionMinutes === null ? null : new Date(Date.now() + locked.retentionMinutes * 60_000));
+        await tx.update(chatRooms).set({ startedAt: locked.startedAt ?? now, expiresAt, messageCount: locked.messageCount + 1, imageBytesTotal: locked.imageBytesTotal + total }).where(eq(chatRooms.id, locked.id));
+        const [inserted] = await tx.insert(chatMessages).values({
+          roomId: locked.id, senderNumber: access.member.guestNumber, kind,
+          imageMime: session.mime, imageByteSize: total, fileName: session.fileName, uploadId: session.id,
+        });
+        await tx.update(uploadSessions).set({ completedAt: now }).where(eq(uploadSessions.id, session.id));
+        return Number((inserted as unknown as { insertId: number }).insertId);
+      });
+      res.status(201).json({ ok: true, messageId });
+    } catch (error) {
+      if (error instanceof Error && error.message === "ROOM_EXPIRED") return fail(res, 410, "انتهى وقت هذه الغرفة.");
+      if (error instanceof Error && error.message === "ROOM_IMAGE_CAP") return fail(res, 409, "الغرفة وصلت لحد المساحة المسموح بها.");
+      if (error instanceof Error && error.message === "ROOM_FULL") return fail(res, 409, "الغرفة وصلت لحد الرسائل. اعمل غرفة جديدة.");
+      console.error("Complete upload failed:", error instanceof Error ? error.message : "unknown");
+      fail(res, 500, "تعذر إنهاء رفع الملف.");
+    }
+  });
+
+  // An abandoned upload leaves nothing behind.
+  app.delete("/api/chat/:roomId/uploads/:uploadId", async (req, res) => {
+    try {
+      const access = await roomAndMember(req, res);
+      if (!access) return;
+      await access.db.delete(uploadSessions).where(and(eq(uploadSessions.id, req.params.uploadId), eq(uploadSessions.roomId, access.room.id), eq(uploadSessions.token, access.token)));
+      res.json({ ok: true });
+    } catch (error) {
+      console.error("Abort upload failed:", error instanceof Error ? error.message : "unknown");
+      fail(res, 500, "تعذر إلغاء الرفع.");
+    }
+  });
+
   app.get("/api/chat/:roomId/media/:messageId", async (req, res) => {
     try {
       const access = await roomAndMember(req, res);
       if (!access) return;
       const messageId = Number(req.params.messageId);
-      if (!Number.isSafeInteger(messageId) || messageId < 1) return fail(res, 404, "الصورة غير موجودة.");
-      const [message] = await access.db.select({ imageBytes: chatMessages.imageBytes, imageMime: chatMessages.imageMime, fileName: chatMessages.fileName })
-        .from(chatMessages).where(and(eq(chatMessages.id, messageId), eq(chatMessages.roomId, access.room.id), inArray(chatMessages.kind, ["image", "file"]))).limit(1);
-      if (!message?.imageBytes || !message.imageMime) return fail(res, 404, "الملف غير موجود.");
+      if (!Number.isSafeInteger(messageId) || messageId < 1) return fail(res, 404, "الملف غير موجود.");
+      const [message] = await access.db.select({
+        imageBytes: chatMessages.imageBytes, imageMime: chatMessages.imageMime, fileName: chatMessages.fileName,
+        uploadId: chatMessages.uploadId, imageByteSize: chatMessages.imageByteSize,
+      }).from(chatMessages).where(and(eq(chatMessages.id, messageId), eq(chatMessages.roomId, access.room.id), inArray(chatMessages.kind, ["image", "file"]))).limit(1);
+      if (!message?.imageMime) return fail(res, 404, "الملف غير موجود.");
       const inline = INLINE_TYPES.has(message.imageMime);
       // Nothing a stranger uploads is ever rendered as a page in our own origin.
       const disposition = inline ? "inline" : `attachment; filename="${encodeURIComponent(message.fileName ?? "file")}"`;
@@ -507,12 +612,43 @@ export function registerChatRoutes(app: Express) {
         "Cache-Control": "private, no-store, max-age=0",
         "X-Content-Type-Options": "nosniff",
       });
-      const plaintext = decryptMessage(message.imageBytes);
-      if (!plaintext) return fail(res, 404, "الصورة غير موجودة.");
+      if (message.uploadId) {
+        // Sent in parts: hand back a slice at a time, because the host caps a
+        // response body. The client asks for the next slice until it has it all.
+        const total = message.imageByteSize ?? 0;
+        const from = Math.max(0, Number(req.query.from) || 0);
+        const limitBytes = 3_500_000;
+        if (from >= total) return fail(res, 416, "انتهى الملف.");
+        const rows = await access.db.select({ idx: mediaParts.idx, bytes: mediaParts.bytes, size: mediaParts.size })
+          .from(mediaParts).where(eq(mediaParts.uploadId, message.uploadId)).orderBy(asc(mediaParts.idx));
+        const chunks: Buffer[] = [];
+        let cursor = 0;
+        let served = 0;
+        for (const row of rows) {
+          const plaintext = decryptMessage(row.bytes);
+          if (!plaintext) continue;
+          const buffer = Buffer.from(plaintext, "base64");
+          const partStart = cursor;
+          const partEnd = cursor + buffer.length;
+          cursor = partEnd;
+          if (partEnd <= from) continue;
+          const sliceStart = Math.max(0, from - partStart);
+          const slice = buffer.subarray(sliceStart, sliceStart + (limitBytes - served));
+          chunks.push(slice);
+          served += slice.length;
+          if (served >= limitBytes) break;
+        }
+        const body = Buffer.concat(chunks);
+        res.set({ "Content-Range": `bytes ${from}-${from + body.length - 1}/${total}`, "Accept-Ranges": "bytes" });
+        res.status(206).send(body);
+        return;
+      }
+      const plaintext = message.imageBytes ? decryptMessage(message.imageBytes) : null;
+      if (!plaintext) return fail(res, 404, "الملف غير موجود.");
       res.send(Buffer.from(plaintext, "base64"));
     } catch (error) {
-      console.error("Read chat image failed:", error instanceof Error ? error.message : "unknown");
-      fail(res, 500, "تعذر تحميل الصورة.");
+      console.error("Read chat media failed:", error instanceof Error ? error.message : "unknown");
+      fail(res, 500, "تعذر تحميل الملف.");
     }
   });
 
@@ -522,6 +658,7 @@ export function registerChatRoutes(app: Express) {
     try {
       const db = await getDb();
       if (!db) return res.status(503).json({ ok: false });
+      await db.delete(uploadSessions).where(and(isNull(uploadSessions.completedAt), lt(uploadSessions.createdAt, new Date(Date.now() - 2 * 60 * 60_000))));
       const [gone] = await db.delete(chatRooms).where(lt(chatRooms.expiresAt, new Date()));
       res.set("Cache-Control", "no-store").json({ ok: true, removed: (gone as unknown as { affectedRows?: number }).affectedRows ?? 0 });
     } catch (error) {

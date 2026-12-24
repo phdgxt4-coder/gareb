@@ -34,6 +34,28 @@ export const chatParticipants = mysqlTable("chat_participants", {
   lastSeenAt: timestamp("last_seen_at").defaultNow().notNull(),
 }, table => [index("chat_participants_room_idx").on(table.roomId)]);
 
+// A large file arrives in parts: one session row, one row per part, and the
+// finished message points at the session. Parts cascade away with the room.
+export const uploadSessions = mysqlTable("upload_sessions", {
+  id: varchar("id", { length: 40 }).primaryKey(),
+  roomId: varchar("room_id", { length: 48 }).notNull().references(() => chatRooms.id, { onDelete: "cascade" }),
+  token: varchar("token", { length: 64 }).notNull(),
+  fileName: varchar("file_name", { length: 180 }).notNull(),
+  mime: varchar("mime", { length: 120 }).notNull(),
+  totalSize: int("total_size").notNull(),
+  partCount: int("part_count").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  completedAt: timestamp("completed_at"),
+}, table => [index("upload_sessions_room_idx").on(table.roomId)]);
+
+export const mediaParts = mysqlTable("media_parts", {
+  id: int("id").autoincrement().primaryKey(),
+  uploadId: varchar("upload_id", { length: 40 }).notNull().references(() => uploadSessions.id, { onDelete: "cascade" }),
+  idx: int("idx").notNull(),
+  bytes: mediumtext("bytes").notNull(),
+  size: int("size").notNull(),
+}, table => [uniqueIndex("media_parts_upload_idx_unique").on(table.uploadId, table.idx)]);
+
 export const chatMessages = mysqlTable("chat_messages", {
   id: int("id").autoincrement().primaryKey(),
   roomId: varchar("room_id", { length: 48 }).notNull().references(() => chatRooms.id, { onDelete: "cascade" }),
@@ -45,6 +67,8 @@ export const chatMessages = mysqlTable("chat_messages", {
   imageByteSize: int("image_byte_size"),
   // Original name of an uploaded file; the payload itself lives in the columns above.
   fileName: varchar("file_name", { length: 180 }),
+  // Set when the file was uploaded in parts; the bytes live in media_parts.
+  uploadId: varchar("upload_id", { length: 40 }),
   editedAt: timestamp("edited_at"),
   replyToId: int("reply_to_id"),
   replyToNumber: int("reply_to_number"),

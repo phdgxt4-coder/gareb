@@ -62,3 +62,17 @@ database before the first start. `/api/health` reports whether the database is c
 - Screenshots and photos of the screen cannot be blocked by a web page; the UI says so instead of promising otherwise.
 - "Deleted" means the rows and media the app can reach are gone from its database. Copies a visitor took, or provider backups, are outside that promise.
 - The room link is the secret. Anyone who has it (and the password, if set) can read and post.
+
+## Repository access
+
+A deploy key named `gareb deploy key` (read/write, this repository only) is attached to the repo so
+the assistant can push without a personal access token. Remove it from Settings → Deploy keys if it
+is no longer needed; nothing in the app depends on it.
+
+## Hosting notes
+
+- The app is stateless: it needs `DATABASE_URL` and the encryption key, nothing else, and no disk.
+- It fits a 0.5 GB / 1 vCPU container. Leave the host's idle sleep on; a room link waking in a few
+  seconds is cheaper than keeping the service warm.
+- Migrations are not run automatically on boot. Run `pnpm db:migrate` once against the target
+  database before the first deploy, and again only when `drizzle/` gains a migration.

@@ -264,7 +264,7 @@ export default function Chat({ roomId }: { roomId: string }) {
         try {
           const p = JSON.parse((event as MessageEvent).data) as { online: number; total: number; participants?: { guestNumber: number }[] };
           setPresence({ online: p.online, total: p.total });
-          if (p.participants) setMembers(p.participants);
+          if (p.participants) setMembers(p.participants as Participant[]);
           const now = new Date().toISOString();
           const seen = new Set((p.participants ?? []).map(x => x.guestNumber));
           setOnlineBefore(previous => {

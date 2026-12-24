@@ -1,22 +1,11 @@
-import { int, mysqlEnum, mysqlTable, text, timestamp, varchar } from "drizzle-orm/mysql-core";
+import { int, mediumtext, mysqlEnum, mysqlTable, text, timestamp, varchar, index } from "drizzle-orm/mysql-core";
 
-/**
- * Core user table backing auth flow.
- * Extend this file with additional tables as your product grows.
- * Columns use camelCase to match both database fields and generated types.
- */
 export const users = mysqlTable("users", {
-  /**
-   * Surrogate primary key. Auto-incremented numeric value managed by the database.
-   * Use this for relations between tables.
-   */
   id: int("id").autoincrement().primaryKey(),
-  /** Manus OAuth identifier (openId) returned from the OAuth callback. Unique per user. */
   openId: varchar("openId", { length: 64 }).notNull().unique(),
   name: text("name"),
   email: varchar("email", { length: 320 }),
   loginMethod: varchar("loginMethod", { length: 64 }),
-  /** Current Manus team role, separate from this site's role. */
   teamRole: varchar("teamRole", { length: 64 }),
   role: mysqlEnum("role", ["user", "admin"]).default("user").notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
@@ -24,7 +13,33 @@ export const users = mysqlTable("users", {
   lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
 });
 
+export const chatRooms = mysqlTable("chat_rooms", {
+  id: varchar("id", { length: 48 }).primaryKey(),
+  passwordSalt: varchar("password_salt", { length: 32 }),
+  passwordHash: varchar("password_hash", { length: 128 }),
+  guestCount: int("guest_count").default(0).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  startedAt: timestamp("started_at"),
+  expiresAt: timestamp("expires_at"),
+});
+
+export const chatParticipants = mysqlTable("chat_participants", {
+  token: varchar("token", { length: 64 }).primaryKey(),
+  roomId: varchar("room_id", { length: 48 }).notNull().references(() => chatRooms.id, { onDelete: "cascade" }),
+  guestNumber: int("guest_number").notNull(),
+  joinedAt: timestamp("joined_at").defaultNow().notNull(),
+}, table => [index("chat_participants_room_idx").on(table.roomId)]);
+
+export const chatMessages = mysqlTable("chat_messages", {
+  id: int("id").autoincrement().primaryKey(),
+  roomId: varchar("room_id", { length: 48 }).notNull().references(() => chatRooms.id, { onDelete: "cascade" }),
+  senderNumber: int("sender_number").notNull(),
+  kind: mysqlEnum("kind", ["text", "image"]).notNull(),
+  body: text("body"),
+  imageMime: varchar("image_mime", { length: 32 }),
+  imageBytes: mediumtext("image_bytes"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, table => [index("chat_messages_room_id_idx").on(table.roomId, table.id)]);
+
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
-
-// TODO: Add your tables here

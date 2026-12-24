@@ -516,6 +516,20 @@ export function registerChatRoutes(app: Express) {
     }
   });
 
+  // A daily sweep from the host, so an expired room is purged even if nobody
+  // opens its link again. Only rooms past their own expiry are touched.
+  app.get("/api/cron/cleanup", async (_req, res) => {
+    try {
+      const db = await getDb();
+      if (!db) return res.status(503).json({ ok: false });
+      const [gone] = await db.delete(chatRooms).where(lt(chatRooms.expiresAt, new Date()));
+      res.set("Cache-Control", "no-store").json({ ok: true, removed: (gone as unknown as { affectedRows?: number }).affectedRows ?? 0 });
+    } catch (error) {
+      console.error("Scheduled cleanup failed:", error instanceof Error ? error.message : "unknown");
+      res.status(500).json({ ok: false });
+    }
+  });
+
   // Best-effort purge while the service is running; every access path also enforces expiry.
   const cleanup = async () => {
     try {

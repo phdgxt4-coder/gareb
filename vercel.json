@@ -26,5 +26,11 @@
       "source": "/404",
       "destination": "/api/index"
     }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/cleanup",
+      "schedule": "17 2 * * *"
+    }
   ]
 }

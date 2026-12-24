@@ -31,3 +31,10 @@
 .file-name{flex:1;font-size:11px;color:#dbe9e0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .file-card small{font-size:9px;color:#8ea094;flex:none}
 .file-card button{flex:none;border:1px solid rgba(181,239,207,.24);background:rgba(181,239,207,.08);color:#b7e8c8;font-size:10px;padding:5px 9px;border-radius:8px;cursor:pointer}
+.queued-files{display:flex;align-items:center;gap:9px;margin:0 0 8px;padding:9px 11px;border:1px solid rgba(181,239,207,.22);border-radius:11px;background:rgba(181,239,207,.06);color:#cfe4d6}
+.queued-files div{flex:1;display:flex;flex-direction:column;gap:2px;min-width:0}
+.queued-files b{font-size:11px}
+.queued-files small{font-size:9px;color:#8ea094}
+.queued-files button{border:0;border-radius:8px;background:#8cddb0;color:#14251a;font-size:11px;font-weight:700;padding:7px 13px;cursor:pointer}
+.queued-files button:disabled{opacity:.6}
+.queued-files .queued-cancel{background:transparent;color:#9db0a4;padding:6px}

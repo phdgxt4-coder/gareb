@@ -30538,6 +30538,17 @@ function registerChatRoutes(app) {
       fail(res, 500, "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u0635\u0648\u0631\u0629.");
     }
   });
+  app.get("/api/cron/cleanup", async (_req, res) => {
+    try {
+      const db = await getDb();
+      if (!db) return res.status(503).json({ ok: false });
+      const [gone] = await db.delete(chatRooms).where(lt(chatRooms.expiresAt, /* @__PURE__ */ new Date()));
+      res.set("Cache-Control", "no-store").json({ ok: true, removed: gone.affectedRows ?? 0 });
+    } catch (error) {
+      console.error("Scheduled cleanup failed:", error instanceof Error ? error.message : "unknown");
+      res.status(500).json({ ok: false });
+    }
+  });
   const cleanup = async () => {
     try {
       const db = await getDb();

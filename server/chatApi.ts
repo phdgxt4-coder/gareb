@@ -1,7 +1,7 @@
 import type { Express, Request, Response } from "express";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { and, asc, desc, eq, gt, gte, lt, sql } from "drizzle-orm";
-import { chatMessages, chatParticipants, chatRooms } from "../drizzle/schema";
+import { chatMessages, chatParticipants, chatRooms, roomSequence } from "../drizzle/schema";
 import { getDb } from "./db";
 import { decryptMessage, encryptMessage } from "./messageCrypto";
 import { LIMITS, clientIp, limit } from "./rateLimit";
@@ -15,6 +15,18 @@ const MAX_ROOM_IMAGE_BYTES = 40 * 1024 * 1024;
 const PRESENCE_WINDOW_MS = 90_000;
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 const newToken = (size = 24) => randomBytes(size).toString("base64url");
+// A short suffix keeps the numbered link from being walked; plain numbers still
+// resolve, so turning it off is one environment variable.
+const SUFFIX_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
+const suffixEnabled = () => process.env.ROOM_LINK_SUFFIX !== "off";
+const shortSuffix = () => Array.from(randomBytes(3)).map(byte => SUFFIX_ALPHABET[byte % SUFFIX_ALPHABET.length]).join("");
+
+/** Rooms are keyed by their public slug; a bare number still finds its room. */
+async function resolveRoomId(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, param: string) {
+  if (!/^\d{1,12}$/.test(param)) return param;
+  const [room] = await db.select({ id: chatRooms.id }).from(chatRooms).where(eq(chatRooms.roomNumber, Number(param))).limit(1);
+  return room?.id ?? param;
+}
 
 function fail(res: Response, status: number, error: string) {
   res.status(status).json({ error });
@@ -47,9 +59,10 @@ async function dbOrFail(res: Response) {
   return db;
 }
 
-async function eraseExpiredRoom(roomId: string) {
+async function eraseExpiredRoom(param: string) {
   const db = await getDb();
   if (!db) return false;
+  const roomId = await resolveRoomId(db, param);
   const [room] = await db.select({ id: chatRooms.id, expiresAt: chatRooms.expiresAt })
     .from(chatRooms).where(eq(chatRooms.id, roomId)).limit(1);
   if (!room) return true;
@@ -61,13 +74,13 @@ async function eraseExpiredRoom(roomId: string) {
 }
 
 async function roomAndMember(req: Request, res: Response) {
-  const roomId = req.params.roomId;
-  if (await eraseExpiredRoom(roomId)) {
+  if (await eraseExpiredRoom(req.params.roomId)) {
     fail(res, 410, "انتهى وقت هذه الغرفة، والرابط لم يعد صالحًا.");
     return null;
   }
   const db = await dbOrFail(res);
   if (!db) return null;
+  const roomId = await resolveRoomId(db, req.params.roomId);
   const token = req.get("x-chat-token") || "";
   if (token.length < 24) {
     fail(res, 401, "انضم إلى الغرفة أولًا.");
@@ -128,10 +141,13 @@ export function registerChatRoutes(app: Express) {
       if (!db) return;
       const retentionMinutes = req.body?.retentionMinutes === null ? null : Number(req.body?.retentionMinutes ?? 420);
       if (retentionMinutes !== null && (!Number.isSafeInteger(retentionMinutes) || retentionMinutes < 1 || retentionMinutes > 3_000_000)) return fail(res, 400, "مدة الاحتفاظ لازم تكون من دقيقة إلى 3,000,000 دقيقة.");
-      const roomId = newToken(24);
+      const [sequence] = await db.insert(roomSequence).values({});
+      const roomNumber = Number((sequence as unknown as { insertId: number }).insertId);
+      const roomId = suffixEnabled() ? `${roomNumber}-${shortSuffix()}` : String(roomNumber);
       const token = newToken();
       await db.insert(chatRooms).values({
         id: roomId,
+        roomNumber,
         creatorToken: token,
         passwordSalt: credentials?.salt ?? null,
         passwordHash: credentials?.hash ?? null,
@@ -139,7 +155,7 @@ export function registerChatRoutes(app: Express) {
         guestCount: 1,
       });
       await db.insert(chatParticipants).values({ roomId, token, guestNumber: 1 });
-      res.status(201).json({ roomId, token, guestNumber: 1, isCreator: true });
+      res.status(201).json({ roomId, roomNumber, token, guestNumber: 1, isCreator: true });
     } catch (error) {
       console.error("Create chat failed:", error instanceof Error ? error.message : "unknown");
       fail(res, 500, "تعذر إنشاء الغرفة. حاول مرة أخرى.");

@@ -1,8 +1,16 @@
-import { int, mediumtext, mysqlEnum, mysqlTable, text, timestamp, varchar, index } from "drizzle-orm/mysql-core";
+import { int, mediumtext, mysqlEnum, mysqlTable, text, timestamp, varchar, index, uniqueIndex } from "drizzle-orm/mysql-core";
 
 // A room is reachable only by its unguessable id (the secret in the link).
+// Numbers are handed out in creation order and never reused: a row is appended
+// for every room, and rows are never deleted from this table.
+export const roomSequence = mysqlTable("room_sequence", {
+  id: int("id").autoincrement().primaryKey(),
+});
+
 export const chatRooms = mysqlTable("chat_rooms", {
+  // The public identifier: "12" or "12-a7f", so the link is /c/12[-a7f].
   id: varchar("id", { length: 48 }).primaryKey(),
+  roomNumber: int("room_number").notNull(),
   // Only the browser that created the room may end it early.
   creatorToken: varchar("creator_token", { length: 64 }),
   passwordSalt: varchar("password_salt", { length: 32 }),
@@ -15,7 +23,7 @@ export const chatRooms = mysqlTable("chat_rooms", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   startedAt: timestamp("started_at"),
   expiresAt: timestamp("expires_at"),
-});
+}, table => [uniqueIndex("chat_rooms_number_unique").on(table.roomNumber)]);
 
 export const chatParticipants = mysqlTable("chat_participants", {
   token: varchar("token", { length: 64 }).primaryKey(),

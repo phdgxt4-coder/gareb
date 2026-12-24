@@ -2,10 +2,14 @@ import express, { type Express } from "express";
 import fs from "node:fs";
 import { type Server } from "node:http";
 import path from "node:path";
-import { createServer as createViteServer } from "vite";
-import viteConfig from "../vite.config";
 
 export async function setupVite(app: Express, server: Server) {
+  // Imported lazily: vite is a dev dependency and must never be pulled into a
+  // production bundle (a serverless host would fail to load the module).
+  const [{ createServer: createViteServer }, { default: viteConfig }] = await Promise.all([
+    import("vite"),
+    import("../vite.config"),
+  ]);
   const vite = await createViteServer({
     ...viteConfig,
     configFile: false,

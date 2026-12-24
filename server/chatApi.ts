@@ -349,7 +349,10 @@ export function registerChatRoutes(app: Express) {
         if (estimate < 1 || estimate > MAX_IMAGE_BYTES) return fail(res, 413, "حجم الصورة أكبر من 4 ميغابايت.");
         const bytes = Buffer.from(base64, "base64");
         const detectedMime = imageKind(bytes);
-        if (bytes.length > MAX_IMAGE_BYTES || detectedMime !== claimedMime) return fail(res, 400, "محتوى الملف لا يطابق نوع صورة مدعوم.");
+        // A .png that is not really a picture is still kept, as a plain file.
+        const asImage = detectedMime !== null;
+        const storedKind = asImage ? "image" as const : "file" as const;
+        const storedMime = asImage ? detectedMime : "application/octet-stream";
         if (access.room.imageBytesTotal + bytes.length > MAX_ROOM_IMAGE_BYTES) return fail(res, 409, "الغرفة وصلت لحد مساحة الصور. اعمل غرفة جديدة.");
         await access.db.transaction(async tx => {
           const [locked] = await tx.select().from(chatRooms).where(eq(chatRooms.id, access.room.id)).limit(1).for("update");
@@ -371,12 +374,20 @@ export function registerChatRoutes(app: Express) {
             replyToNumber = parent.senderNumber;
             replyPreview = parent.kind === "image" ? "صورة" : parent.kind === "file" ? "ملف" : (decryptMessage(parent.body) || "").slice(0, 240);
           }
-          await tx.insert(chatMessages).values({ roomId: locked.id, senderNumber: access.member.guestNumber, kind: "image", imageMime: detectedMime, imageBytes: encryptMessage(bytes.toString("base64")), imageByteSize: bytes.length, replyToId, replyToNumber, replyPreview: replyPreview === null ? null : encryptMessage(replyPreview) });
+          await tx.insert(chatMessages).values({
+            roomId: locked.id, senderNumber: access.member.guestNumber, kind: storedKind,
+            imageMime: storedMime, imageBytes: encryptMessage(bytes.toString("base64")), imageByteSize: bytes.length,
+            fileName: asImage ? null : cleanFileName(req.body?.fileName ?? "صورة"),
+            replyToId, replyToNumber, replyPreview: replyPreview === null ? null : encryptMessage(replyPreview),
+          });
         });
       } else if (kind === "file") {
         const base64 = req.body?.mediaBase64;
-        const claimedMime = typeof req.body?.mimeType === "string" ? req.body.mimeType.toLowerCase().slice(0, 100) : "";
-        if (typeof base64 !== "string" || !/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(claimedMime)) return fail(res, 400, "نوع الملف غير معروف.");
+        // No allowlist: any file type is accepted. A type the browser cannot name
+        // is stored as a plain download, which is how it is served anyway.
+        const rawMime = typeof req.body?.mimeType === "string" ? req.body.mimeType.trim().toLowerCase().slice(0, 120) : "";
+        const claimedMime = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(rawMime) ? rawMime : "application/octet-stream";
+        if (typeof base64 !== "string") return fail(res, 400, "الملف لم يوصل كاملًا.");
         const estimate = Math.floor(base64.length * 3 / 4);
         if (estimate < 1 || estimate > MAX_MEDIA_BYTES) return fail(res, 413, "أكبر حجم للملف 3 ميغابايت.");
         const bytes = Buffer.from(base64, "base64");

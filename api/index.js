@@ -30371,7 +30371,9 @@ function registerChatRoutes(app) {
         if (estimate < 1 || estimate > MAX_IMAGE_BYTES) return fail(res, 413, "\u062D\u062C\u0645 \u0627\u0644\u0635\u0648\u0631\u0629 \u0623\u0643\u0628\u0631 \u0645\u0646 4 \u0645\u064A\u063A\u0627\u0628\u0627\u064A\u062A.");
         const bytes = Buffer.from(base64, "base64");
         const detectedMime = imageKind(bytes);
-        if (bytes.length > MAX_IMAGE_BYTES || detectedMime !== claimedMime) return fail(res, 400, "\u0645\u062D\u062A\u0648\u0649 \u0627\u0644\u0645\u0644\u0641 \u0644\u0627 \u064A\u0637\u0627\u0628\u0642 \u0646\u0648\u0639 \u0635\u0648\u0631\u0629 \u0645\u062F\u0639\u0648\u0645.");
+        const asImage = detectedMime !== null;
+        const storedKind = asImage ? "image" : "file";
+        const storedMime = asImage ? detectedMime : "application/octet-stream";
         if (access.room.imageBytesTotal + bytes.length > MAX_ROOM_IMAGE_BYTES) return fail(res, 409, "\u0627\u0644\u063A\u0631\u0641\u0629 \u0648\u0635\u0644\u062A \u0644\u062D\u062F \u0645\u0633\u0627\u062D\u0629 \u0627\u0644\u0635\u0648\u0631. \u0627\u0639\u0645\u0644 \u063A\u0631\u0641\u0629 \u062C\u062F\u064A\u062F\u0629.");
         await access.db.transaction(async (tx) => {
           const [locked] = await tx.select().from(chatRooms).where(eq(chatRooms.id, access.room.id)).limit(1).for("update");
@@ -30393,12 +30395,24 @@ function registerChatRoutes(app) {
             replyToNumber = parent.senderNumber;
             replyPreview = parent.kind === "image" ? "\u0635\u0648\u0631\u0629" : parent.kind === "file" ? "\u0645\u0644\u0641" : (decryptMessage(parent.body) || "").slice(0, 240);
           }
-          await tx.insert(chatMessages).values({ roomId: locked.id, senderNumber: access.member.guestNumber, kind: "image", imageMime: detectedMime, imageBytes: encryptMessage(bytes.toString("base64")), imageByteSize: bytes.length, replyToId, replyToNumber, replyPreview: replyPreview === null ? null : encryptMessage(replyPreview) });
+          await tx.insert(chatMessages).values({
+            roomId: locked.id,
+            senderNumber: access.member.guestNumber,
+            kind: storedKind,
+            imageMime: storedMime,
+            imageBytes: encryptMessage(bytes.toString("base64")),
+            imageByteSize: bytes.length,
+            fileName: asImage ? null : cleanFileName(req.body?.fileName ?? "\u0635\u0648\u0631\u0629"),
+            replyToId,
+            replyToNumber,
+            replyPreview: replyPreview === null ? null : encryptMessage(replyPreview)
+          });
         });
       } else if (kind === "file") {
         const base64 = req.body?.mediaBase64;
-        const claimedMime = typeof req.body?.mimeType === "string" ? req.body.mimeType.toLowerCase().slice(0, 100) : "";
-        if (typeof base64 !== "string" || !/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(claimedMime)) return fail(res, 400, "\u0646\u0648\u0639 \u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u0639\u0631\u0648\u0641.");
+        const rawMime = typeof req.body?.mimeType === "string" ? req.body.mimeType.trim().toLowerCase().slice(0, 120) : "";
+        const claimedMime = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(rawMime) ? rawMime : "application/octet-stream";
+        if (typeof base64 !== "string") return fail(res, 400, "\u0627\u0644\u0645\u0644\u0641 \u0644\u0645 \u064A\u0648\u0635\u0644 \u0643\u0627\u0645\u0644\u064B\u0627.");
         const estimate = Math.floor(base64.length * 3 / 4);
         if (estimate < 1 || estimate > MAX_MEDIA_BYTES) return fail(res, 413, "\u0623\u0643\u0628\u0631 \u062D\u062C\u0645 \u0644\u0644\u0645\u0644\u0641 3 \u0645\u064A\u063A\u0627\u0628\u0627\u064A\u062A.");
         const bytes = Buffer.from(base64, "base64");

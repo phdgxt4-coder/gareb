@@ -1,11 +1,11 @@
-# غريب — دردشة مؤقتة
+# هحميك من المرشدين
 
 **التطبيق شغّال هنا: https://ghareb.vercel.app** — ده التطبيق اللي بيشتغل، والكود بتاعه هنا في الريبو ده.
 
 Arabic-first disposable chat rooms. One press creates a room and a secret link; nobody signs up.
 The creator chooses an open or password-protected room and a retention time (minutes, hours, days,
 or no automatic deletion). The clock starts with the first message, then the room, its messages and
-its images are deleted and the link stops working. Participants are named غريب 1, غريب 2, …
+its images are deleted and the link stops working. Participants are named خايف من الإرشاد 1, خايف من الإرشاد 2, …
 
 - React + Vite front end, Express REST API, MySQL + Drizzle ORM.
 - Text up to 4000 characters; JPEG/PNG/GIF/WebP images up to 3 MB, verified by sniffing the bytes.

@@ -32,7 +32,7 @@ export default function Home() {
   }
 
   return <main className="new-home" dir="rtl">
-    <header className="new-brand"><a href="/" aria-label="غريب"><span>غريب</span></a></header>
+    <header className="new-brand"><a href="/" aria-label="هحميك من المرشدين"><span>هحميك من المرشدين</span></a></header>
     <section className="new-room-card">
       <div className="new-card-head"><div className="new-card-icon"><MessageCircle size={25} /></div><span>غرفتك الجديدة</span></div>
       {!created ? <>

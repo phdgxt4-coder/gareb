@@ -30863,7 +30863,7 @@ function registerRoomPage(app, distPath) {
     }
   };
   async function sendRoomPage(req, res, param) {
-    let title = "\u063A\u0631\u064A\u0628 \u2014 \u062F\u0631\u062F\u0634\u0629 \u0645\u0624\u0642\u062A\u0629";
+    let title = "\u0647\u062D\u0645\u064A\u0643 \u0645\u0646 \u0627\u0644\u0645\u0631\u0634\u062F\u064A\u0646";
     let description = "\u063A\u0631\u0641\u0629 \u062F\u0631\u062F\u0634\u0629 \u0628\u0631\u0627\u0628\u0637 \u0648\u0627\u062D\u062F\u060C \u0628\u062F\u0648\u0646 \u062D\u0633\u0627\u0628. \u0627\u0644\u0631\u0633\u0627\u0626\u0644 \u0648\u0627\u0644\u0635\u0648\u0631 \u062A\u062E\u062A\u0641\u064A \u0628\u0639\u062F \u0627\u0644\u0645\u062F\u0629 \u0627\u0644\u0644\u064A \u0627\u062E\u062A\u0627\u0631\u0647\u0627 \u0635\u0627\u062D\u0628 \u0627\u0644\u063A\u0631\u0641\u0629.";
     let canonical = param;
     try {
@@ -30879,7 +30879,7 @@ function registerRoomPage(app, distPath) {
         if (room && !(room.expiresAt && room.expiresAt.getTime() <= Date.now())) {
           const retention = retentionLabel(room.retentionMinutes);
           canonical = String(room.roomNumber);
-          title = room.passwordHash ? "\u063A\u0631\u064A\u0628 \u2014 \u063A\u0631\u0641\u0629 \u0645\u062D\u0645\u064A\u0629" : "\u063A\u0631\u064A\u0628 \u2014 \u063A\u0631\u0641\u0629 \u0633\u0631\u064A\u0629";
+          title = room.passwordHash ? "\u0647\u062D\u0645\u064A\u0643 \u0645\u0646 \u0627\u0644\u0645\u0631\u0634\u062F\u064A\u0646 \u2014 \u063A\u0631\u0641\u0629 \u0645\u062D\u0645\u064A\u0629" : "\u0647\u062D\u0645\u064A\u0643 \u0645\u0646 \u0627\u0644\u0645\u0631\u0634\u062F\u064A\u0646 \u2014 \u063A\u0631\u0641\u0629 \u0633\u0631\u064A\u0629";
           description = room.passwordHash ? `\u063A\u0631\u0641\u0629 \u062F\u0631\u062F\u0634\u0629 \u0645\u062D\u0645\u064A\u0629 \u0628\u0643\u0644\u0645\u0629 \u0645\u0631\u0648\u0631 \xB7 ${retention}` : `\u0627\u062F\u062E\u0644 \u0627\u0644\u063A\u0631\u0641\u0629 \u0645\u0646 \u0627\u0644\u0631\u0627\u0628\u0637 \xB7 ${retention} \xB7 \u0628\u062F\u0648\u0646 \u062D\u0633\u0627\u0628`;
         }
       }
@@ -30888,7 +30888,7 @@ function registerRoomPage(app, distPath) {
     const origin = `${req.protocol}://${req.get("host") ?? ""}`;
     const meta = [
       `<meta property="og:type" content="website" />`,
-      `<meta property="og:site_name" content="\u063A\u0631\u064A\u0628" />`,
+      `<meta property="og:site_name" content="\u0647\u062D\u0645\u064A\u0643 \u0645\u0646 \u0627\u0644\u0645\u0631\u0634\u062F\u064A\u0646" />`,
       `<meta property="og:title" content="${escapeHtml(title)}" />`,
       `<meta property="og:description" content="${escapeHtml(description)}" />`,
       `<meta property="og:url" content="${escapeHtml(`${origin}/${canonical}`)}" />`,

@@ -48,7 +48,7 @@ export function registerRoomPage(app: Express, distPath: string) {
   };
 
   async function sendRoomPage(req: Request, res: Response, param: string) {
-    let title = "غريب — دردشة مؤقتة";
+    let title = "هحميك من المرشدين";
     let description = "غرفة دردشة برابط واحد، بدون حساب. الرسائل والصور تختفي بعد المدة اللي اختارها صاحب الغرفة.";
     let canonical = param;
     try {
@@ -64,7 +64,7 @@ export function registerRoomPage(app: Express, distPath: string) {
         if (room && !(room.expiresAt && room.expiresAt.getTime() <= Date.now())) {
           const retention = retentionLabel(room.retentionMinutes);
           canonical = String(room.roomNumber);
-          title = room.passwordHash ? "غريب — غرفة محمية" : "غريب — غرفة سرية";
+          title = room.passwordHash ? "هحميك من المرشدين — غرفة محمية" : "هحميك من المرشدين — غرفة سرية";
           description = room.passwordHash
             ? `غرفة دردشة محمية بكلمة مرور · ${retention}`
             : `ادخل الغرفة من الرابط · ${retention} · بدون حساب`;
@@ -76,7 +76,7 @@ export function registerRoomPage(app: Express, distPath: string) {
     const origin = `${req.protocol}://${req.get("host") ?? ""}`;
     const meta = [
       `<meta property="og:type" content="website" />`,
-      `<meta property="og:site_name" content="غريب" />`,
+      `<meta property="og:site_name" content="هحميك من المرشدين" />`,
       `<meta property="og:title" content="${escapeHtml(title)}" />`,
       `<meta property="og:description" content="${escapeHtml(description)}" />`,
       `<meta property="og:url" content="${escapeHtml(`${origin}/${canonical}`)}" />`,

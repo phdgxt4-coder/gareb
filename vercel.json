@@ -3,14 +3,23 @@
   "buildCommand": "pnpm build",
   "outputDirectory": "dist/public",
   "functions": {
-    "api/index.ts": {
+    "api/index.js": {
       "memory": 512,
       "maxDuration": 30
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/index" },
-    { "source": "/c/(.*)", "destination": "/api/index" },
-    { "source": "/404", "destination": "/api/index" }
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/c/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/404",
+      "destination": "/api/index"
+    }
   ]
 }

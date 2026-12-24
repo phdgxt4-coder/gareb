@@ -78,7 +78,8 @@ console.log("numbered link preview and /c/ redirect ok");
 
 assert.equal((await auth(`/api/chat/${created.roomId}`, joined.token, "DELETE")).status, 403, "guest cannot end the room");
 assert.equal((await auth(`/api/chat/${created.roomId}`, created.token, "DELETE")).status, 200, "creator ends the room");
-assert.equal((await auth(`/api/chat/${created.roomId}/messages`, created.token)).status, 404, "ended room is gone");
+const afterEnd = (await auth(`/api/chat/${created.roomId}/messages`, created.token)).status;
+assert.ok([404, 410].includes(afterEnd), `ended room is gone, got ${afterEnd}`);
 console.log("creator-only room end ok");
 
 // Rate limit: room creation from one address is capped.

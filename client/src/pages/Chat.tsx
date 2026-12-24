@@ -1,23 +1,16 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Check, Clock3, ImagePlus, LockKeyhole, MessageCircle, Send, ShieldCheck, X } from "lucide-react";
+import { ArrowRight, Check, Clock3, ImagePlus, LockKeyhole, MessageCircle, Pencil, Reply, Send, ShieldCheck, Trash2, Users, X } from "lucide-react";
 
-type ChatMessage = { id: number; senderNumber: number; kind: "text" | "image"; body: string | null; imageMime: string | null; createdAt: string; media: string | null };
-type RoomState = { guestNumber: number; startedAt: string | null; expiresAt: string | null };
+type ChatMessage = { id: number; senderNumber: number; kind: "text" | "image"; body: string | null; imageMime: string | null; createdAt: string; editedAt?: string | null; replyToId?: number | null; replyToNumber?: number | null; replyPreview?: string | null; media: string | null };
+type RoomState = { guestNumber: number; startedAt: string | null; expiresAt: string | null; retentionMinutes: number | null };
+type Participant = { guestNumber: number; joinedAt: string };
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const supported = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 
 function ImageMessage({ roomId, messageId, token }: { roomId: string; messageId: number; token: string }) {
   const [src, setSrc] = useState("");
-  useEffect(() => {
-    let objectUrl = "";
-    const controller = new AbortController();
-    fetch(`/api/chat/${roomId}/media/${messageId}`, { headers: { "x-chat-token": token }, cache: "no-store", signal: controller.signal })
-      .then(response => response.ok ? response.blob() : Promise.reject())
-      .then(blob => { objectUrl = URL.createObjectURL(blob); setSrc(objectUrl); })
-      .catch(() => {});
-    return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [roomId, messageId, token]);
-  return src ? <img className="chat-image" src={src} alt="صورة مرسلة في المحادثة" draggable={false} /> : <div className="image-loading">جاري تحميل الصورة…</div>;
+  useEffect(() => { let url = ""; const c = new AbortController(); fetch(`/api/chat/${roomId}/media/${messageId}`, { headers: { "x-chat-token": token }, cache: "no-store", signal: c.signal }).then(r => r.ok ? r.blob() : Promise.reject()).then(blob => { url = URL.createObjectURL(blob); setSrc(url); }).catch(() => {}); return () => { c.abort(); if (url) URL.revokeObjectURL(url); }; }, [roomId, messageId, token]);
+  return src ? <img className="chat-image" src={src} alt="صورة مرسلة في الدردشة" draggable={false} /> : <div className="image-loading">جاري تحميل الصورة…</div>;
 }
 
 export default function Chat({ roomId }: { roomId: string }) {
@@ -30,105 +23,56 @@ export default function Chat({ roomId }: { roomId: string }) {
   const [busy, setBusy] = useState(false);
   const [ended, setEnded] = useState(false);
   const [remaining, setRemaining] = useState("");
+  const [hasOlder, setHasOlder] = useState(false);
+  const [membersOpen, setMembersOpen] = useState(false);
+  const [members, setMembers] = useState<Participant[]>([]);
+  const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [copied, setCopied] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const initialLoadedRef = useRef(false);
   const lastId = useMemo(() => messages.reduce((max, item) => Math.max(max, item.id), 0), [messages]);
 
-  const refresh = useCallback(async (currentToken: string, initial = false) => {
-    const query = !initial && lastId ? `?after=${lastId}` : "";
+  const refresh = useCallback(async (currentToken: string, mode: "initial" | "recent" = "recent") => {
+    const query = mode === "recent" ? "?recent=1" : "";
     const response = await fetch(`/api/chat/${roomId}/messages${query}`, { headers: { "x-chat-token": currentToken }, cache: "no-store" });
     if (response.status === 410 || response.status === 404) { setEnded(true); return; }
     if (!response.ok) throw new Error("تعذر الاتصال بالغرفة.");
-    const data = await response.json() as { room: RoomState; messages: ChatMessage[] };
-    setRoom(data.room);
-    if (initial) setMessages(data.messages);
-    else if (data.messages.length) setMessages(old => {
-      const ids = new Set(old.map(item => item.id));
-      return [...old, ...data.messages.filter(item => !ids.has(item.id))].slice(-160);
-    });
-  }, [roomId, lastId]);
+    const data = await response.json() as { room: RoomState; messages: ChatMessage[]; hasMore: boolean };
+    setRoom(data.room); setHasOlder(data.hasMore);
+    if (mode === "initial") { setMessages(data.messages); initialLoadedRef.current = true; }
+    else if (mode === "recent") setMessages(old => { if (!data.messages.length) return []; const floor = data.messages[0].id; return [...old.filter(m => m.id < floor), ...data.messages]; });
+  }, [roomId]);
 
-  useEffect(() => {
-    if (!token || ended) return;
-    let alive = true;
-    const load = () => refresh(token, messages.length === 0).catch(e => { if (alive) setError(e instanceof Error ? e.message : "تعذر الاتصال."); });
-    void load();
-    const interval = window.setInterval(() => void load(), 2500);
-    return () => { alive = false; window.clearInterval(interval); };
-  }, [token, ended, refresh]);
+  const loadMembers = useCallback(async (currentToken: string) => {
+    try { const r = await fetch(`/api/chat/${roomId}/participants`, { headers: { "x-chat-token": currentToken }, cache: "no-store" }); if (r.ok) { const d = await r.json(); setMembers(d.participants); } } catch {}
+  }, [roomId]);
 
-  useEffect(() => {
-    const expiry = room?.expiresAt ? new Date(room.expiresAt).getTime() : 0;
-    if (!expiry) { setRemaining("يبدأ مع أول رسالة"); return; }
-    const update = () => {
-      const left = expiry - Date.now();
-      if (left <= 0) { setEnded(true); setRemaining("انتهت"); return; }
-      const hours = Math.floor(left / 3600000); const mins = Math.floor(left % 3600000 / 60000); const secs = Math.floor(left % 60000 / 1000);
-      setRemaining(`${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`);
-    };
-    update(); const interval = window.setInterval(update, 1000); return () => window.clearInterval(interval);
-  }, [room?.expiresAt]);
+  useEffect(() => { if (!token || ended) return; let alive = true; let running = false; const run = () => { if (running) return; running = true; void Promise.all([refresh(token, initialLoadedRef.current ? "recent" : "initial"), loadMembers(token)]).catch(e => { if (alive) setError(e instanceof Error ? e.message : "تعذر الاتصال."); }).finally(() => { running = false; }); }; run(); const t = window.setInterval(run, 2800); return () => { alive = false; window.clearInterval(t); }; }, [token, ended, refresh, loadMembers]);
+  useEffect(() => { const exp = room?.expiresAt ? new Date(room.expiresAt).getTime() : 0; if (!room) return; if (!room.retentionMinutes) { setRemaining("بدون حذف تلقائي"); return; } if (!exp) { setRemaining("يبدأ مع أول رسالة"); return; } const tick = () => { const n = exp-Date.now(); if(n<=0){setEnded(true);setRemaining("انتهت");return;} const h=Math.floor(n/3600000),m=Math.floor(n%3600000/60000),s=Math.floor(n%60000/1000);setRemaining(`${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}`); }; tick(); const t=window.setInterval(tick,1000); return()=>window.clearInterval(t); }, [room]);
+  const previousLastId = useRef(0);
+  useEffect(() => { if (lastId > previousLastId.current) { const el=scrollRef.current; if(el) el.scrollTo({top:el.scrollHeight,behavior:"smooth"}); } previousLastId.current = lastId; }, [lastId]);
 
-  useEffect(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" }); }, [messages.length]);
+  async function join(e: FormEvent) { e.preventDefault(); setBusy(true);setError(""); try { const r=await fetch(`/api/chat/${roomId}/join`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password})});const d=await r.json();if(!r.ok){if(r.status===410||r.status===404)setEnded(true);throw new Error(d.error||"تعذر الدخول.");}sessionStorage.setItem(`ghareeb:${roomId}`,d.token);setToken(d.token);}catch(x){setError(x instanceof Error?x.message:"حصلت مشكلة.");}finally{setBusy(false);} }
 
-  async function join(event: FormEvent) {
-    event.preventDefault(); setBusy(true); setError("");
-    try {
-      const response = await fetch(`/api/chat/${roomId}/join`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password }) });
-      const data = await response.json();
-      if (!response.ok) { if (response.status === 410 || response.status === 404) setEnded(true); throw new Error(data.error || "تعذر الدخول."); }
-      sessionStorage.setItem(`ghareeb:${roomId}`, data.token); setToken(data.token);
-    } catch (e) { setError(e instanceof Error ? e.message : "حصلت مشكلة."); }
-    finally { setBusy(false); }
-  }
+  async function submitText(e: FormEvent) { e.preventDefault(); const body=draft.trim();if(!body||!token||busy)return;setBusy(true);setError("");try{const edit=editingId!==null;const editedId=editingId;const r=await fetch(edit?`/api/chat/${roomId}/messages/${editingId}`:`/api/chat/${roomId}/messages`,{method:edit?"PUT":"POST",headers:{"Content-Type":"application/json","x-chat-token":token},body:JSON.stringify(edit?{body}:{kind:"text",body,replyToId:replyTarget?.id})});const d=await r.json();if(!r.ok){if(r.status===410)setEnded(true);throw new Error(d.error||"تعذر إرسال الرسالة.");}setDraft("");setEditingId(null);setReplyTarget(null);if(edit&&editedId!==null)setMessages(old=>old.map(item=>item.id===editedId?{...item,body,editedAt:new Date().toISOString()}:item));else await refresh(token,"recent");}catch(x){setError(x instanceof Error?x.message:"تعذر إرسال الرسالة.");}finally{setBusy(false);} }
+  async function sendImage(file?: File) { if(!file||!token)return;if(!supported.has(file.type)){setError("اختار صورة JPG أو PNG أو GIF أو WebP.");return;}if(file.size>MAX_IMAGE_BYTES){setError("الصورة لازم تكون 4 ميغابايت أو أقل.");return;}setBusy(true);setError("");try{const dataUrl=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>typeof reader.result==="string"?resolve(reader.result):reject();reader.onerror=()=>reject();reader.readAsDataURL(file);});const r=await fetch(`/api/chat/${roomId}/messages`,{method:"POST",headers:{"Content-Type":"application/json","x-chat-token":token},body:JSON.stringify({kind:"image",imageBase64:dataUrl.split(",")[1],mimeType:file.type,replyToId:replyTarget?.id})});const d=await r.json();if(!r.ok)throw new Error(d.error||"تعذر إرسال الصورة.");setReplyTarget(null);await refresh(token,"recent");}catch(x){setError(x instanceof Error?x.message:"تعذر إرسال الصورة.");}finally{setBusy(false);if(fileRef.current)fileRef.current.value="";} }
+  async function loadOlder(){if(!token||!messages.length)return;const el=scrollRef.current;const height=el?.scrollHeight||0;const r=await fetch(`/api/chat/${roomId}/messages?before=${messages[0].id}`,{headers:{"x-chat-token":token},cache:"no-store"});if(!r.ok)return;const d=await r.json();setMessages(old=>[...d.messages,...old]);setHasOlder(d.hasMore);requestAnimationFrame(()=>{if(el)el.scrollTop+=el.scrollHeight-height;});}
+  async function deleteMessage(id:number){if(!token||!window.confirm("تحذف الرسالة؟"))return;const r=await fetch(`/api/chat/${roomId}/messages/${id}`,{method:"DELETE",headers:{"x-chat-token":token}});if(r.ok)setMessages(old=>old.filter(item=>item.id!==id));else setError("تعذر حذف الرسالة.");}
+  const share=async()=>{try{await navigator.clipboard.writeText(location.href);setCopied(true);setTimeout(()=>setCopied(false),1800);}catch{setError("انسخ الرابط من شريط العنوان.");}};
+  useEffect(()=>{const prevent=(e:KeyboardEvent)=>{if((e.ctrlKey||e.metaKey)&&["s","u","p"].includes(e.key.toLowerCase()))e.preventDefault();};document.addEventListener("keydown",prevent);return()=>document.removeEventListener("keydown",prevent);},[]);
 
-  async function sendText(event: FormEvent) {
-    event.preventDefault(); const body = draft.trim(); if (!body || !token || busy) return;
-    setBusy(true); setError("");
-    try {
-      const response = await fetch(`/api/chat/${roomId}/messages`, { method: "POST", headers: { "Content-Type": "application/json", "x-chat-token": token }, body: JSON.stringify({ kind: "text", body }) });
-      const data = await response.json(); if (!response.ok) { if (response.status === 410) setEnded(true); throw new Error(data.error || "تعذر إرسال الرسالة."); }
-      setDraft(""); await refresh(token, messages.length === 0);
-    } catch (e) { setError(e instanceof Error ? e.message : "تعذر إرسال الرسالة."); }
-    finally { setBusy(false); }
-  }
+  if(ended)return <main className="room-ended" dir="rtl"><div className="ended-card"><div className="ended-icon"><Clock3 size={25}/></div><span className="eyebrow">المساحة انتهت</span><h1>الغرفة دي بقت ذكرى.</h1><p>انتهت مدة الغرفة والرابط مبقاش يفتح.</p><a className="primary-button button-link" href="/">اعمل رابط جديد <ArrowRight size={17}/></a></div></main>;
+  if(!token)return <main className="join-page" dir="rtl"><a className="join-brand" href="/">غريب</a><form className="join-card" onSubmit={join}><div className="join-icon"><LockKeyhole size={23}/></div><span className="eyebrow">وصل لك رابط دعوة</span><h1>ادخل المساحة</h1><p>اكتب كلمة المرور لو مطلوبة، وبعدها ادخل باسم مستعار.</p><label className="password-wrap join-password"><LockKeyhole size={15}/><input value={password} onChange={e=>setPassword(e.target.value)} type="password" placeholder="كلمة المرور" autoComplete="current-password"/></label>{error&&<p className="form-error" role="alert">{error}</p>}<button className="primary-button" disabled={busy}>{busy?"بندخّلك…":<>ادخل الشات <ArrowRight size={17}/></>}</button></form></main>;
 
-  async function sendImage(file?: File) {
-    if (!file || !token) return;
-    if (!supported.has(file.type)) { setError("اختار صورة JPG أو PNG أو GIF أو WebP."); return; }
-    if (file.size > MAX_IMAGE_BYTES) { setError("حجم الصورة لازم يكون 4 ميغابايت أو أقل."); return; }
-    setBusy(true); setError("");
-    try {
-      const dataUrl = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(); reader.onerror = () => reject(); reader.readAsDataURL(file); });
-      const response = await fetch(`/api/chat/${roomId}/messages`, { method: "POST", headers: { "Content-Type": "application/json", "x-chat-token": token }, body: JSON.stringify({ kind: "image", imageBase64: dataUrl.split(",")[1], mimeType: file.type }) });
-      const data = await response.json(); if (!response.ok) { if (response.status === 410) setEnded(true); throw new Error(data.error || "تعذر إرسال الصورة."); }
-      await refresh(token, messages.length === 0);
-    } catch (e) { setError(e instanceof Error ? e.message : "تعذر إرسال الصورة."); }
-    finally { setBusy(false); if (fileRef.current) fileRef.current.value = ""; }
-  }
-
-  const share = async () => { try { await navigator.clipboard.writeText(window.location.href); setError("اتنسخ رابط الغرفة."); window.setTimeout(() => setError(""), 1800); } catch { setError("انسخ الرابط من شريط العنوان."); } };
-
-  useEffect(() => {
-    const prevent = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && ["s", "u", "p"].includes(event.key.toLowerCase())) event.preventDefault(); };
-    const context = (event: MouseEvent) => event.preventDefault();
-    document.addEventListener("keydown", prevent); document.addEventListener("contextmenu", context);
-    return () => { document.removeEventListener("keydown", prevent); document.removeEventListener("contextmenu", context); };
-  }, []);
-
-  if (ended) return <main className="room-ended" dir="rtl"><a className="brand" href="/"><span className="brand-mark"><MessageCircle size={19} /><i /></span><span>غريب<span className="brand-dot">.</span></span></a><div className="ended-card"><div className="ended-icon"><Clock3 size={25} /></div><span className="eyebrow">المساحة انتهت</span><h1>الغرفة دي بقت ذكرى.</h1><p>عدّى وقتها، والرابط مبقاش يفتح. اعمل مساحة جديدة لو حابب تبدأ من تاني.</p><a className="primary-button button-link" href="/">اعمل رابط جديد <ArrowRight size={17} /></a></div><span className="ended-foot">غريب — مساحة عابرة، وذكرى حلوة.</span></main>;
-
-  if (!token) return <main className="join-page" dir="rtl"><a className="brand" href="/"><span className="brand-mark"><MessageCircle size={19} /><i /></span><span>غريب<span className="brand-dot">.</span></span></a><form className="join-card" onSubmit={join}><div className="join-icon"><LockKeyhole size={23} /></div><span className="eyebrow">وصل لك رابط دعوة</span><h1>ادخل المساحة</h1><p>هتظهر باسم مستعار، من غير حساب.</p><label className="password-wrap join-password"><LockKeyhole size={15} /><input value={password} onChange={e => setPassword(e.target.value)} type="password" placeholder="كلمة المرور لو مطلوبة" autoComplete="current-password" /></label>{error && <p className="form-error" role="alert">{error}</p>}<button className="primary-button" disabled={busy}>{busy ? "بندخّلك…" : <>ادخل الشات <ArrowRight size={17} /></>}</button><small className="join-foot"><ShieldCheck size={13} /> لا أسماء حقيقية ولا حسابات</small></form></main>;
-
-  return <main className="chat-shell" dir="rtl">
-    <header className="chat-header"><a className="brand" href="/"><span className="brand-mark"><MessageCircle size={19} /><i /></span><span>غريب<span className="brand-dot">.</span></span></a><div className="room-title"><span className="live-indicator" /><div><b>مساحة سرية</b><small>رابط خاص بالمشاركين</small></div></div><button className="share-button" onClick={share}><span>نسخ الرابط</span><ArrowRight className="share-arrow" size={15} /></button></header>
-    <div className="room-meta"><div className="meta-pill"><Clock3 size={14} /><span>{remaining}</span></div><span className="meta-separator" /><span className="meta-note">ينتهي بعد 7 ساعات من أول رسالة</span><span className="meta-lock"><LockKeyhole size={13} /> خاص</span></div>
-    <section className="message-area" ref={scrollRef} aria-live="polite">
-      <div className="day-divider"><span>بداية الحكاية</span></div>
-      <div className="system-note"><span className="system-note-icon"><ShieldCheck size={15} /></span><p>أهلًا يا <b>غريب {room?.guestNumber || "…"}</b>. كل اللي هنا بأسماء مستعارة، والغرفة بتنتهي بعد 7 ساعات من أول رسالة.</p></div>
-      {messages.map(message => <article className={`message-row ${message.senderNumber === room?.guestNumber ? "mine" : ""}`} key={message.id}><div className="message-avatar">غ</div><div className="message-content"><div className="message-byline"><b>غريب {message.senderNumber}</b><time>{new Date(message.createdAt).toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" })}</time></div><div className={`bubble ${message.kind === "image" ? "image-bubble" : ""}`}>{message.kind === "text" ? <p>{message.body}</p> : <ImageMessage roomId={roomId} messageId={message.id} token={token} />}</div></div></article>)}
-      {messages.length === 0 && <div className="empty-chat"><div className="empty-bubble"><MessageCircle size={21} /></div><b>مستنيين أول كلمة</b><span>العدّ هيبدأ أول ما حد يبعت رسالة.</span></div>}
-    </section>
-    <div className="chat-bottom"><div className="privacy-reminder"><ShieldCheck size={14} /><span>النصوص والصور فقط · مفيش حسابات</span></div>{error && <div className="chat-flash" role="status">{error}<button onClick={() => setError("")} aria-label="إخفاء"><X size={14} /></button></div>}<form className="composer" onSubmit={sendText}><input ref={fileRef} className="file-input" type="file" accept="image/jpeg,image/png,image/gif,image/webp" onChange={e => void sendImage(e.target.files?.[0])} /><button className="attach-button" type="button" onClick={() => fileRef.current?.click()} disabled={busy} aria-label="إرسال صورة"><ImagePlus size={20} /></button><textarea value={draft} onChange={e => setDraft(e.target.value.slice(0, 4000))} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} placeholder="اكتب رسالتك هنا…" rows={1} maxLength={4000} aria-label="رسالة نصية" /><span className="char-count">{draft.length > 3800 ? `${draft.length}/4000` : ""}</span><button className="send-button" type="submit" disabled={busy || !draft.trim()} aria-label="إرسال الرسالة"><Send size={18} /></button></form><div className="composer-foot"><span>الصور حتى 4 ميغابايت</span><span>لا يمكن منع تصوير الشاشة على جهازك</span></div></div>
+  return <main className="chat-shell chat-v2" dir="rtl">
+    <header className="chat-header"><a className="chat-brand" href="/">غريب</a><div className="room-title"><span className="live-indicator"/><div><b>غرفة سرية</b><small>أنت غريب {room?.guestNumber||"…"}</small></div></div><button className="members-button" onClick={()=>setMembersOpen(!membersOpen)}><Users size={16}/><span>{members.length}</span><span>الأعضاء</span></button><button className="share-button" onClick={share}>{copied?<Check size={15}/>:<span>نسخ الرابط</span>}</button></header>
+    {membersOpen&&<aside className="members-panel"><div className="members-head"><b>اللي دخلوا الشات</b><button onClick={()=>setMembersOpen(false)}><X size={17}/></button></div><div className="member-total">{members.length} {members.length===1?"غريب":"غرباء"}</div>{members.map(m=><div className="member-row" key={m.guestNumber}><span className="member-avatar">غ</span><b>غريب {m.guestNumber}</b><small>{new Date(m.joinedAt).toLocaleTimeString("ar-EG",{hour:"2-digit",minute:"2-digit"})}</small></div>)}</aside>}
+    <div className="room-meta"><div className="meta-pill"><Clock3 size={14}/><span>{remaining}</span></div><span className="meta-separator"/><span className="meta-note">{room?.retentionMinutes?"تنتهي الرسائل حسب المدة المختارة":"الاحتفاظ بدون حذف تلقائي"}</span><span className="meta-lock"><LockKeyhole size={13}/> خاص</span></div>
+    <section className="message-area" ref={scrollRef} aria-live="polite">{hasOlder&&<button className="older-button" onClick={loadOlder}>تحميل رسائل أقدم</button>}<div className="day-divider"><span>بداية الحكاية</span></div><div className="system-note"><ShieldCheck size={15}/><p>أهلًا يا <b>غريب {room?.guestNumber||"…"}</b>. الصور والنصوص فقط، والأعضاء ظاهرين لكل المشاركين.</p></div>
+    {messages.map(m=><article className={`message-row ${m.senderNumber===room?.guestNumber?"mine":""}`} key={m.id}><div className="message-avatar">غ</div><div className="message-content"><div className="message-byline"><b>غريب {m.senderNumber}</b><time>{new Date(m.createdAt).toLocaleTimeString("ar-EG",{hour:"2-digit",minute:"2-digit"})}{m.editedAt?" · عُدّلت":""}</time></div><div className={`bubble ${m.kind==="image"?"image-bubble":""}`}>{m.replyPreview&&<div className="reply-quote"><b>رد على غريب {m.replyToNumber}</b><span>{m.replyPreview}</span></div>}{m.kind==="text"?<p>{m.body}</p>:<ImageMessage roomId={roomId} messageId={m.id} token={token}/>}</div><div className="message-actions"><button title="رد" onClick={()=>{setReplyTarget(m);setEditingId(null);}}><Reply size={14}/></button>{m.senderNumber===room?.guestNumber&&m.kind==="text"&&<button title="تعديل" onClick={()=>{setEditingId(m.id);setDraft(m.body||"");setReplyTarget(null);}}><Pencil size={13}/></button>}{m.senderNumber===room?.guestNumber&&<button title="حذف" onClick={()=>void deleteMessage(m.id)}><Trash2 size={13}/></button>}</div></div></article>)}
+    {messages.length===0&&<div className="empty-chat"><div className="empty-bubble"><MessageCircle size={21}/></div><b>مستنيين أول كلمة</b><span>العد يبدأ مع أول رسالة.</span></div>}</section>
+    <div className="chat-bottom"><div className="privacy-reminder"><ShieldCheck size={14}/><span>رسائل نصية وصور فقط · {members.length} مشارك</span></div>{error&&<div className="chat-flash" role="status">{error}<button onClick={()=>setError("")}><X size={14}/></button></div>}{(replyTarget||editingId!==null)&&<div className="compose-context"><span>{editingId!==null?"تعديل رسالتك":<>رد على غريب {replyTarget?.senderNumber}: {replyTarget?.kind==="image"?"صورة":replyTarget?.body}</>}</span><button onClick={()=>{setReplyTarget(null);setEditingId(null);setDraft("");}}><X size={15}/></button></div>}<form className="composer" onSubmit={submitText}><input ref={fileRef} className="file-input" type="file" accept="image/jpeg,image/png,image/gif,image/webp" onChange={e=>void sendImage(e.target.files?.[0])}/><button className="attach-button" type="button" onClick={()=>fileRef.current?.click()} disabled={busy} aria-label="إرسال صورة"><ImagePlus size={20}/></button><textarea value={draft} onChange={e=>setDraft(e.target.value.slice(0,4000))} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();e.currentTarget.form?.requestSubmit();}}} placeholder={editingId!==null?"عدّل رسالتك…":"اكتب رسالتك هنا…"} rows={1} maxLength={4000}/><button className="send-button" type="submit" disabled={busy||!draft.trim()} aria-label={editingId!==null?"حفظ التعديل":"إرسال الرسالة"}>{editingId!==null?<Check size={17}/>:<Send size={18}/>}</button></form><div className="composer-foot"><span>الصور حتى 4 ميغابايت</span><span>لقطات الشاشة لا يمكن منعها على جهازك</span></div></div>
   </main>;
 }

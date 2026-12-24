@@ -1,94 +1,57 @@
 import { useState } from "react";
-import { ArrowLeft, Check, Copy, Image, LockKeyhole, MessageCircle, ShieldCheck, Sparkles, Timer, UnlockKeyhole } from "lucide-react";
+import { ArrowLeft, Check, Copy, LockKeyhole, MessageCircle, ShieldCheck, UnlockKeyhole } from "lucide-react";
 
 export default function Home() {
-  const [passwordProtected, setPasswordProtected] = useState(false);
+  const [locked, setLocked] = useState(false);
   const [password, setPassword] = useState("");
+  const [forever, setForever] = useState(false);
+  const [amount, setAmount] = useState("7");
+  const [unit, setUnit] = useState("hour");
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
 
   async function createRoom() {
-    setBusy(true); setError(""); setCopied(false);
+    setBusy(true); setError("");
     try {
-      const response = await fetch("/api/chat", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: passwordProtected ? password : undefined }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "تعذر إنشاء الغرفة.");
+      const minutes: number | null = forever ? null : Math.round(Number(amount) * (unit === "day" ? 1440 : unit === "hour" ? 60 : 1));
+      if (!forever && (minutes === null || !Number.isSafeInteger(minutes) || minutes < 1 || minutes > 3_000_000)) throw new Error("اختار مدة صحيحة من دقيقة إلى 3,000,000 دقيقة.");
+      const response = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: locked ? password : undefined, retentionMinutes: minutes }) });
+      const data = await response.json(); if (!response.ok) throw new Error(data.error || "تعذر إنشاء الغرفة.");
       sessionStorage.setItem(`ghareeb:${data.roomId}`, data.token);
-      const link = `${window.location.origin}/c/${data.roomId}`;
-      setCreated(link);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "حصلت مشكلة. جرّب تاني.");
-    } finally { setBusy(false); }
+      setCreated(`${window.location.origin}/c/${data.roomId}`);
+    } catch (e) { setError(e instanceof Error ? e.message : "حصلت مشكلة، جرّب تاني."); }
+    finally { setBusy(false); }
   }
 
-  async function copyLink() {
+  async function copy() {
     if (!created) return;
     try { await navigator.clipboard.writeText(created); setCopied(true); }
-    catch { setError("النسخ التلقائي مش متاح في المتصفح. انسخ الرابط يدويًا."); }
+    catch { setError("النسخ التلقائي مش متاح. انسخ الرابط يدويًا."); }
   }
 
-  return (
-    <main className="landing" dir="rtl">
-      <div className="landing-glow glow-one" /><div className="landing-glow glow-two" />
-      <nav className="topbar">
-        <a className="brand" href="/" aria-label="غريب — الرئيسية"><span className="brand-mark"><MessageCircle size={19} strokeWidth={2.4} /><i /></span><span>غريب<span className="brand-dot">.</span></span></a>
-        <div className="topbar-note"><span className="pulse-dot" /> مساحة مؤقتة، من غير حساب</div>
-      </nav>
-
-      <section className="hero">
-        <div className="hero-copy">
-          <div className="eyebrow"><Sparkles size={14} /> لحظاتكم ليكم</div>
-          <h1>كلامكم هنا،<br /><span>وبعدين يختفي.</span></h1>
-          <p className="hero-lede">افتح مساحة صغيرة ليك وللي تحب. ابعتوا كلام وصور، من غير ما حد يحتاج يعمل حساب أو يقول اسمه الحقيقي.</p>
-          <div className="feature-row">
-            <div className="feature-icon"><Timer size={17} /></div><div><b>سبع ساعات وبس</b><small>العد يبدأ مع أول رسالة</small></div>
-            <div className="feature-divider" />
-            <div className="feature-icon"><ShieldCheck size={17} /></div><div><b>أسماء مستعارة</b><small>غريب 1، غريب 2…</small></div>
-          </div>
-        </div>
-
-        <div className="create-card">
-          <div className="card-topline"><span className="card-kicker">غرفتك الجديدة</span><span className="card-symbol"><MessageCircle size={20} /></span></div>
-          {!created ? <>
-            <h2>ابدأ من هنا</h2>
-            <p className="card-subtitle">ضغطة واحدة، ورابطك يبقى جاهز.</p>
-            <div className={`access-choice ${passwordProtected ? "selected" : ""}`}>
-              <button type="button" className="access-toggle" onClick={() => { setPasswordProtected(!passwordProtected); setError(""); }} aria-pressed={passwordProtected}>
-                <span className="choice-icon">{passwordProtected ? <LockKeyhole size={17} /> : <UnlockKeyhole size={17} />}</span>
-                <span className="choice-copy"><b>{passwordProtected ? "الغرفة بكلمة مرور" : "الرابط مفتوح"}</b><small>{passwordProtected ? "اللي معاه الرابط وكلمة السر يدخل" : "أي حد معاه الرابط يقدر يدخل"}</small></span>
-                <span className={`switch ${passwordProtected ? "on" : ""}`}><i /></span>
-              </button>
-              {passwordProtected && <label className="password-wrap"><LockKeyhole size={15} /><input value={password} onChange={e => setPassword(e.target.value)} type="password" autoComplete="new-password" placeholder="اختار كلمة مرور (4 أحرف على الأقل)" maxLength={72} dir="auto" /></label>}
-            </div>
-            {error && <p className="form-error" role="alert">{error}</p>}
-            <button className="primary-button" onClick={createRoom} disabled={busy || (passwordProtected && password.length < 4)}>
-              {busy ? <><span className="button-spinner" /> بنجهّز مساحتك…</> : <>ولّد رابط سري <ArrowLeft size={18} /></>}
-            </button>
-            <div className="privacy-line"><ShieldCheck size={14} /> من غير حساب، ومن غير بيانات شخصية</div>
-          </> : <>
-            <div className="success-stamp"><Check size={21} /></div>
-            <h2>مساحتك جاهزة</h2>
-            <p className="card-subtitle">ابعت الرابط للي عايزهم ينضموا.</p>
-            <div className="share-link" dir="ltr"><span>{created}</span></div>
-            <button className="primary-button" onClick={copyLink}>{copied ? <>اتنسخ الرابط <Check size={18} /></> : <>انسخ الرابط <Copy size={17} /> </>}</button>
-            <a className="enter-link" href={created.replace(window.location.origin, "")}>افتح الشات <ArrowLeft size={16} /></a>
-            <button className="quiet-button" onClick={() => { setCreated(null); setPassword(""); }}>إنشاء رابط تاني</button>
-          </>}
-          <div className="card-foot"><span className="tiny-lock"><LockKeyhole size={12} /></span> الرسائل والصور تنتهي مع الغرفة</div>
-        </div>
-      </section>
-
-      <section className="how-strip" aria-label="كيف تعمل غريب">
-        <div className="how-item"><span className="step-no">01</span><div><b>اعمل رابطك</b><small>مفتوح أو بكلمة مرور</small></div></div><div className="how-line" />
-        <div className="how-item"><span className="step-no">02</span><div><b>شاركه معاهم</b><small>كل شخص باسم مستعار</small></div></div><div className="how-line" />
-        <div className="how-item"><span className="step-no">03</span><div><b>اتكلموا براحتكم</b><small>نصوص وصور فقط</small></div></div>
-      </section>
-      <footer className="landing-footer"><div className="footer-brand">غريب<span className="brand-dot">.</span></div><p>مساحة عابرة… وذكرى حلوة.</p><span className="footer-note"><Image size={13} /> رسائل نصية وصور — لا شيء آخر</span></footer>
-    </main>
-  );
+  return <main className="new-home" dir="rtl">
+    <header className="new-brand"><a href="/" aria-label="غريب"><span>غريب</span></a></header>
+    <section className="new-room-card">
+      <div className="new-card-head"><div className="new-card-icon"><MessageCircle size={25} /></div><span>غرفتك الجديدة</span></div>
+      {!created ? <>
+        <h1>ابدأ من هنا</h1><p className="new-subtitle">ضغطة واحدة، ورابطك يبقى جاهز.</p>
+        <button className={`new-access ${locked ? "active" : ""}`} onClick={() => setLocked(!locked)} type="button" aria-pressed={locked}>
+          <span className="new-access-icon">{locked ? <LockKeyhole size={23} /> : <UnlockKeyhole size={23} />}</span>
+          <span className="new-access-label"><b>{locked ? "الغرفة بكلمة مرور" : "الرابط مفتوح"}</b><small>{locked ? "اللي معاه الرابط وكلمة السر يقدر يدخل" : "أي حد معاه الرابط يقدر يدخل"}</small></span>
+          <span className={`new-switch ${locked ? "on" : ""}`}><i /></span>
+        </button>
+        {locked && <label className="new-password"><LockKeyhole size={15} /><input type="password" autoComplete="new-password" placeholder="اكتب كلمة مرور (4 أحرف أو أكثر)" value={password} onChange={e => setPassword(e.target.value)} maxLength={72} /></label>}
+        <div className="retention-title"><span>مدة الاحتفاظ بالرسائل</span><span className="retention-hint">تبدأ مع أول رسالة</span></div>
+        <div className="retention-row"><input aria-label="عدد المدة" type="number" min="1" max="3000000" value={amount} disabled={forever} onChange={e => setAmount(e.target.value)} /><select aria-label="وحدة المدة" value={unit} disabled={forever} onChange={e => setUnit(e.target.value)}><option value="minute">دقيقة</option><option value="hour">ساعة</option><option value="day">يوم</option></select><button className={`forever-choice ${forever ? "on" : ""}`} onClick={() => setForever(!forever)} type="button" aria-pressed={forever}><span className="new-checkbox">{forever && <Check size={12} />}</span> بدون حذف</button></div>
+        {locked && password.length > 0 && password.length < 4 && <p className="new-error">كلمة المرور لازم تكون 4 أحرف على الأقل.</p>}
+        {error && <p className="new-error" role="alert">{error}</p>}
+        <button className="new-submit" onClick={createRoom} disabled={busy || (locked && password.length < 4)}>{busy ? <><span className="new-spinner" /> بنجهّز غرفتك…</> : <>ولّد رابط سري <ArrowLeft size={21} /></>}</button>
+        <div className="new-privacy"><ShieldCheck size={17} /> من غير حساب، ومن غير بيانات شخصية</div>
+      </> : <div className="new-created"><div className="new-created-check"><Check size={21} /></div><h1>رابطك جاهز</h1><p>ابعت الرابط للي عايزهم ينضموا.</p><div className="new-link" dir="ltr">{created}</div><button className="new-submit" onClick={copy}>{copied ? <>اتنسخ الرابط <Check size={18} /></> : <>انسخ الرابط <Copy size={17} /></>}</button><a href={created.replace(window.location.origin, "")} className="new-open">افتح الشات <ArrowLeft size={17} /></a><button className="new-again" onClick={() => { setCreated(null); setPassword(""); }}>إنشاء رابط تاني</button></div>}
+      <footer className="new-card-foot"><LockKeyhole size={15} /><span>{forever ? "لا حذف تلقائي · يمكنك حذف رسائلك يدويًا" : "الرسائل والصور تُحذف عند انتهاء المدة"}</span></footer>
+    </section>
+    <p className="new-footnote">رسائل نصية وصور فقط · أسماء مستعارة</p>
+  </main>;
 }

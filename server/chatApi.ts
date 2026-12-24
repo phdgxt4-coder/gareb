@@ -4,7 +4,6 @@ import { and, asc, desc, eq, gt, lt } from "drizzle-orm";
 import { chatMessages, chatParticipants, chatRooms } from "../drizzle/schema";
 import { getDb } from "./db";
 
-const ROOM_TTL_MS = 7 * 60 * 60 * 1000;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_TEXT_CHARS = 4000;
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
@@ -94,11 +93,14 @@ export function registerChatRoutes(app: Express) {
       catch (error) { return fail(res, 400, error instanceof Error ? error.message : "كلمة المرور غير صالحة."); }
       const db = await dbOrFail(res);
       if (!db) return;
+      const retentionMinutes = req.body?.retentionMinutes === null ? null : Number(req.body?.retentionMinutes ?? 420);
+      if (retentionMinutes !== null && (!Number.isSafeInteger(retentionMinutes) || retentionMinutes < 1 || retentionMinutes > 3_000_000)) return fail(res, 400, "مدة الاحتفاظ لازم تكون من دقيقة إلى 3,000,000 دقيقة.");
       const roomId = newToken(24);
       await db.insert(chatRooms).values({
         id: roomId,
         passwordSalt: credentials?.salt ?? null,
         passwordHash: credentials?.hash ?? null,
+        retentionMinutes,
       });
       const token = newToken();
       await db.update(chatRooms).set({ guestCount: 1 }).where(eq(chatRooms.id, roomId));
@@ -147,24 +149,50 @@ export function registerChatRoutes(app: Express) {
       const access = await roomAndMember(req, res);
       if (!access) return;
       const after = Number(req.query.after || 0);
+      const before = Number(req.query.before || 0);
       let messages;
-      if (Number.isSafeInteger(after) && after > 0) {
-        messages = await access.db.select({ id: chatMessages.id, senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body, imageMime: chatMessages.imageMime, createdAt: chatMessages.createdAt })
+      if (req.query.recent === "1") {
+        const recent = await access.db.select({ id: chatMessages.id, senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body, imageMime: chatMessages.imageMime, createdAt: chatMessages.createdAt, editedAt: chatMessages.editedAt, replyToId: chatMessages.replyToId, replyToNumber: chatMessages.replyToNumber, replyPreview: chatMessages.replyPreview })
+          .from(chatMessages).where(eq(chatMessages.roomId, access.room.id)).orderBy(desc(chatMessages.id)).limit(81);
+        messages = recent.reverse();
+      } else if (Number.isSafeInteger(after) && after > 0) {
+        messages = await access.db.select({ id: chatMessages.id, senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body, imageMime: chatMessages.imageMime, createdAt: chatMessages.createdAt, editedAt: chatMessages.editedAt, replyToId: chatMessages.replyToId, replyToNumber: chatMessages.replyToNumber, replyPreview: chatMessages.replyPreview })
           .from(chatMessages).where(and(eq(chatMessages.roomId, access.room.id), gt(chatMessages.id, after)))
           .orderBy(asc(chatMessages.id)).limit(80);
+      } else if (Number.isSafeInteger(before) && before > 0) {
+        const older = await access.db.select({ id: chatMessages.id, senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body, imageMime: chatMessages.imageMime, createdAt: chatMessages.createdAt, editedAt: chatMessages.editedAt, replyToId: chatMessages.replyToId, replyToNumber: chatMessages.replyToNumber, replyPreview: chatMessages.replyPreview })
+          .from(chatMessages).where(and(eq(chatMessages.roomId, access.room.id), lt(chatMessages.id, before)))
+          .orderBy(desc(chatMessages.id)).limit(81);
+        messages = older.reverse();
       } else {
-        const recent = await access.db.select({ id: chatMessages.id, senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body, imageMime: chatMessages.imageMime, createdAt: chatMessages.createdAt })
+        const recent = await access.db.select({ id: chatMessages.id, senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body, imageMime: chatMessages.imageMime, createdAt: chatMessages.createdAt, editedAt: chatMessages.editedAt, replyToId: chatMessages.replyToId, replyToNumber: chatMessages.replyToNumber, replyPreview: chatMessages.replyPreview })
           .from(chatMessages).where(eq(chatMessages.roomId, access.room.id))
-          .orderBy(desc(chatMessages.id)).limit(80);
+          .orderBy(desc(chatMessages.id)).limit(81);
         messages = recent.reverse();
       }
+      const hasMore = messages.length > 80;
+      if (hasMore) messages = before > 0 ? messages.slice(1) : messages.slice(-80);
       res.set("Cache-Control", "no-store").json({
-        room: { guestNumber: access.member.guestNumber, startedAt: access.room.startedAt, expiresAt: access.room.expiresAt },
+        room: { guestNumber: access.member.guestNumber, startedAt: access.room.startedAt, expiresAt: access.room.expiresAt, retentionMinutes: access.room.retentionMinutes },
         messages: messages.map(message => ({ ...message, media: message.kind === "image" ? `/api/chat/${access.room.id}/media/${message.id}` : null })),
+        hasMore,
       });
     } catch (error) {
       console.error("Read chat failed:", error instanceof Error ? error.message : "unknown");
       fail(res, 500, "تعذر تحميل الرسائل.");
+    }
+  });
+
+  app.get("/api/chat/:roomId/participants", async (req, res) => {
+    try {
+      const access = await roomAndMember(req, res);
+      if (!access) return;
+      const participants = await access.db.select({ guestNumber: chatParticipants.guestNumber, joinedAt: chatParticipants.joinedAt })
+        .from(chatParticipants).where(eq(chatParticipants.roomId, access.room.id)).orderBy(asc(chatParticipants.guestNumber));
+      res.set("Cache-Control", "no-store").json({ count: participants.length, participants });
+    } catch (error) {
+      console.error("Read participants failed:", error instanceof Error ? error.message : "unknown");
+      fail(res, 500, "تعذر تحميل قائمة الأعضاء.");
     }
   });
 
@@ -184,9 +212,18 @@ export function registerChatRoutes(app: Express) {
         await access.db.transaction(async tx => {
           const [locked] = await tx.select().from(chatRooms).where(eq(chatRooms.id, access.room.id)).limit(1).for("update");
           if (!locked || (locked.expiresAt && locked.expiresAt.getTime() <= Date.now())) throw new Error("ROOM_EXPIRED");
-          const expiresAt = locked.expiresAt ?? new Date(Date.now() + ROOM_TTL_MS);
+          const expiresAt = locked.expiresAt ?? (locked.retentionMinutes === null ? null : new Date(Date.now() + locked.retentionMinutes * 60_000));
           await tx.update(chatRooms).set({ startedAt: locked.startedAt ?? now, expiresAt }).where(eq(chatRooms.id, locked.id));
-          await tx.insert(chatMessages).values({ roomId: locked.id, senderNumber: access.member.guestNumber, kind: "text", body });
+          let replyToId: number | null = null, replyToNumber: number | null = null, replyPreview: string | null = null;
+          if (req.body?.replyToId !== undefined && req.body?.replyToId !== null) {
+            replyToId = Number(req.body.replyToId);
+            if (!Number.isSafeInteger(replyToId) || replyToId < 1) throw new Error("INVALID_REPLY");
+            const [parent] = await tx.select({ senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body }).from(chatMessages).where(and(eq(chatMessages.id, replyToId), eq(chatMessages.roomId, locked.id))).limit(1);
+            if (!parent) throw new Error("INVALID_REPLY");
+            replyToNumber = parent.senderNumber;
+            replyPreview = parent.kind === "image" ? "صورة" : (parent.body || "").slice(0, 240);
+          }
+          await tx.insert(chatMessages).values({ roomId: locked.id, senderNumber: access.member.guestNumber, kind: "text", body, replyToId, replyToNumber, replyPreview });
         });
       } else if (kind === "image") {
         const base64 = req.body?.imageBase64;
@@ -200,9 +237,18 @@ export function registerChatRoutes(app: Express) {
         await access.db.transaction(async tx => {
           const [locked] = await tx.select().from(chatRooms).where(eq(chatRooms.id, access.room.id)).limit(1).for("update");
           if (!locked || (locked.expiresAt && locked.expiresAt.getTime() <= Date.now())) throw new Error("ROOM_EXPIRED");
-          const expiresAt = locked.expiresAt ?? new Date(Date.now() + ROOM_TTL_MS);
+          const expiresAt = locked.expiresAt ?? (locked.retentionMinutes === null ? null : new Date(Date.now() + locked.retentionMinutes * 60_000));
           await tx.update(chatRooms).set({ startedAt: locked.startedAt ?? now, expiresAt }).where(eq(chatRooms.id, locked.id));
-          await tx.insert(chatMessages).values({ roomId: locked.id, senderNumber: access.member.guestNumber, kind: "image", imageMime: detectedMime, imageBytes: bytes.toString("base64") });
+          let replyToId: number | null = null, replyToNumber: number | null = null, replyPreview: string | null = null;
+          if (req.body?.replyToId !== undefined && req.body?.replyToId !== null) {
+            replyToId = Number(req.body.replyToId);
+            if (!Number.isSafeInteger(replyToId) || replyToId < 1) throw new Error("INVALID_REPLY");
+            const [parent] = await tx.select({ senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body }).from(chatMessages).where(and(eq(chatMessages.id, replyToId), eq(chatMessages.roomId, locked.id))).limit(1);
+            if (!parent) throw new Error("INVALID_REPLY");
+            replyToNumber = parent.senderNumber;
+            replyPreview = parent.kind === "image" ? "صورة" : (parent.body || "").slice(0, 240);
+          }
+          await tx.insert(chatMessages).values({ roomId: locked.id, senderNumber: access.member.guestNumber, kind: "image", imageMime: detectedMime, imageBytes: bytes.toString("base64"), replyToId, replyToNumber, replyPreview });
         });
       } else {
         return fail(res, 400, "المتاح في الغرفة هو النص والصور فقط.");
@@ -213,8 +259,41 @@ export function registerChatRoutes(app: Express) {
         await (await getDb())?.delete(chatRooms).where(eq(chatRooms.id, req.params.roomId));
         return fail(res, 410, "انتهى وقت هذه الغرفة.");
       }
+      if (error instanceof Error && error.message === "INVALID_REPLY") return fail(res, 400, "الرسالة المراد الرد عليها لم تعد موجودة.");
       console.error("Send chat message failed:", error instanceof Error ? error.message : "unknown");
       fail(res, 500, "تعذر إرسال الرسالة.");
+    }
+  });
+
+  app.put("/api/chat/:roomId/messages/:messageId", async (req, res) => {
+    try {
+      const access = await roomAndMember(req, res);
+      if (!access) return;
+      const messageId = Number(req.params.messageId);
+      const body = typeof req.body?.body === "string" ? req.body.body.trim() : "";
+      if (!Number.isSafeInteger(messageId) || messageId < 1 || !body || body.length > MAX_TEXT_CHARS) return fail(res, 400, "الرسالة المعدّلة لازم تكون من حرف إلى 4000 حرف.");
+      const [result] = await access.db.update(chatMessages).set({ body, editedAt: new Date() })
+        .where(and(eq(chatMessages.id, messageId), eq(chatMessages.roomId, access.room.id), eq(chatMessages.senderNumber, access.member.guestNumber), eq(chatMessages.kind, "text")));
+      if ((result as unknown as { affectedRows?: number }).affectedRows === 0) return fail(res, 404, "تقدر تعدّل رسائلك النصية فقط.");
+      res.json({ ok: true });
+    } catch (error) {
+      console.error("Edit message failed:", error instanceof Error ? error.message : "unknown");
+      fail(res, 500, "تعذر تعديل الرسالة.");
+    }
+  });
+
+  app.delete("/api/chat/:roomId/messages/:messageId", async (req, res) => {
+    try {
+      const access = await roomAndMember(req, res);
+      if (!access) return;
+      const messageId = Number(req.params.messageId);
+      if (!Number.isSafeInteger(messageId) || messageId < 1) return fail(res, 400, "رقم الرسالة غير صالح.");
+      const [result] = await access.db.delete(chatMessages).where(and(eq(chatMessages.id, messageId), eq(chatMessages.roomId, access.room.id), eq(chatMessages.senderNumber, access.member.guestNumber)));
+      if ((result as unknown as { affectedRows?: number }).affectedRows === 0) return fail(res, 404, "تقدر تحذف رسائلك فقط.");
+      res.json({ ok: true });
+    } catch (error) {
+      console.error("Delete message failed:", error instanceof Error ? error.message : "unknown");
+      fail(res, 500, "تعذر حذف الرسالة.");
     }
   });
 

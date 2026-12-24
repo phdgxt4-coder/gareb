@@ -30723,6 +30723,13 @@ data: ${JSON.stringify(data)}
       });
       if (message.uploadId) {
         const total = message.imageByteSize ?? 0;
+        if (req.query.from === void 0 && total <= 4e6) {
+          const all = await access.db.select({ idx: mediaParts.idx, bytes: mediaParts.bytes }).from(mediaParts).where(eq(mediaParts.uploadId, message.uploadId)).orderBy(asc(mediaParts.idx));
+          const body2 = Buffer.concat(all.map((row) => Buffer.from(decryptMessage(row.bytes) ?? "", "base64")));
+          res.set("Content-Length", String(body2.length));
+          res.status(200).send(body2);
+          return;
+        }
         const from = Math.max(0, Number(req.query.from) || 0);
         const limitBytes = 35e5;
         if (from >= total) return fail(res, 416, "\u0627\u0646\u062A\u0647\u0649 \u0627\u0644\u0645\u0644\u0641.");
@@ -30958,6 +30965,7 @@ function serveStatic(app, distPath) {
     res.status(404).sendFile(import_node_path2.default.resolve(distPath, "index.html"));
   });
   app.use("*", (_req, res) => {
+    res.set("Cache-Control", "no-store");
     res.sendFile(import_node_path2.default.resolve(distPath, "index.html"));
   });
 }

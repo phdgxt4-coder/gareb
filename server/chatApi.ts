@@ -676,6 +676,16 @@ export function registerChatRoutes(app: Express) {
         // Sent in parts: hand back a slice at a time, because the host caps a
         // response body. The client asks for the next slice until it has it all.
         const total = message.imageByteSize ?? 0;
+        // A client that asks for the whole file at once (an older page, a plain
+        // <img>) still gets it, as long as it fits in one response.
+        if (req.query.from === undefined && total <= 4_000_000) {
+          const all = await access.db.select({ idx: mediaParts.idx, bytes: mediaParts.bytes }).from(mediaParts)
+            .where(eq(mediaParts.uploadId, message.uploadId)).orderBy(asc(mediaParts.idx));
+          const body = Buffer.concat(all.map(row => Buffer.from(decryptMessage(row.bytes) ?? "", "base64")));
+          res.set("Content-Length", String(body.length));
+          res.status(200).send(body);
+          return;
+        }
         const from = Math.max(0, Number(req.query.from) || 0);
         const limitBytes = 3_500_000;
         if (from >= total) return fail(res, 416, "انتهى الملف.");

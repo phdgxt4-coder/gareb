@@ -37,8 +37,10 @@ export function serveStatic(app: Express, distPath: string) {
   app.get("/404", (_req, res) => {
     res.status(404).sendFile(path.resolve(distPath, "index.html"));
   });
-  // Client-side routes (/c/:roomId, /) fall through to the app shell.
+  // Client-side routes (/12, /) fall through to the app shell. The shell is never
+  // cached, so a phone cannot keep running an old bundle after a deploy.
   app.use("*", (_req, res) => {
+    res.set("Cache-Control", "no-store");
     res.sendFile(path.resolve(distPath, "index.html"));
   });
 }

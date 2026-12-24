@@ -30125,8 +30125,8 @@ async function sweepIdleRooms(db) {
     const rooms = await db.select({ id: chatRooms.id, createdAt: chatRooms.createdAt }).from(chatRooms);
     if (!rooms.length) return 0;
     const lastByRoom = /* @__PURE__ */ new Map();
-    const rows = await db.select({ roomId: chatMessages.roomId, last: sql`max(${chatMessages.createdAt})` }).from(chatMessages).groupBy(chatMessages.roomId);
-    for (const row of rows) if (row.last) lastByRoom.set(row.roomId, new Date(row.last).getTime());
+    const rows = await db.select({ roomId: chatMessages.roomId, last: sql`unix_timestamp(max(${chatMessages.createdAt}))` }).from(chatMessages).groupBy(chatMessages.roomId);
+    for (const row of rows) if (row.last) lastByRoom.set(row.roomId, Number(row.last) * 1e3);
     const cutoff = Date.now() - IDLE_ROOM_MS;
     const idle = rooms.filter((room) => (lastByRoom.get(room.id) ?? room.createdAt.getTime()) < cutoff).map((room) => room.id);
     if (!idle.length) return 0;
@@ -30573,8 +30573,15 @@ function registerChatRoutes(app) {
   });
   app.delete("/api/chat/:roomId", async (req, res) => {
     try {
+      const preDb = await dbOrFail(res);
+      if (!preDb) return;
+      const [existing] = await preDb.select({ id: chatRooms.id }).from(chatRooms).where(eq(chatRooms.id, await resolveRoomId(preDb, req.params.roomId))).limit(1);
+      if (!existing) return res.status(200).json({ ok: true, alreadyEnded: true });
       const access = await roomAndMember(req, res);
-      if (!access) return;
+      if (!access) {
+        if (!res.headersSent) res.status(200).json({ ok: true, alreadyEnded: true });
+        return;
+      }
       if (!access.room.creatorToken || access.room.creatorToken !== access.token) {
         return fail(res, 403, "\u0635\u0627\u062D\u0628 \u0627\u0644\u063A\u0631\u0641\u0629 \u0628\u0633 \u0647\u0648 \u0627\u0644\u0644\u064A \u064A\u0642\u062F\u0631 \u064A\u0646\u0647\u064A\u0647\u0627.");
       }

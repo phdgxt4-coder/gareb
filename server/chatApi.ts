@@ -43,9 +43,11 @@ async function sweepIdleRooms(db: NonNullable<Awaited<ReturnType<typeof getDb>>>
     const rooms = await db.select({ id: chatRooms.id, createdAt: chatRooms.createdAt }).from(chatRooms);
     if (!rooms.length) return 0;
     const lastByRoom = new Map<string, number>();
-    const rows = await db.select({ roomId: chatMessages.roomId, last: sql<string>`max(${chatMessages.createdAt})` })
+    // Epoch seconds straight from the database: comparing formatted timestamps in
+    // JavaScript shifts them by the server's timezone and deletes live rooms.
+    const rows = await db.select({ roomId: chatMessages.roomId, last: sql<number>`unix_timestamp(max(${chatMessages.createdAt}))` })
       .from(chatMessages).groupBy(chatMessages.roomId);
-    for (const row of rows) if (row.last) lastByRoom.set(row.roomId, new Date(row.last).getTime());
+    for (const row of rows) if (row.last) lastByRoom.set(row.roomId, Number(row.last) * 1000);
     const cutoff = Date.now() - IDLE_ROOM_MS;
     const idle = rooms.filter(room => (lastByRoom.get(room.id) ?? room.createdAt.getTime()) < cutoff).map(room => room.id);
     if (!idle.length) return 0;
@@ -534,8 +536,19 @@ export function registerChatRoutes(app: Express) {
   // The creator can end the room before its time: everything goes with it.
   app.delete("/api/chat/:roomId", async (req, res) => {
     try {
+      // Ending a room that is already gone is a success, not an error.
+      const preDb = await dbOrFail(res);
+      if (!preDb) return;
+      const [existing] = await preDb.select({ id: chatRooms.id }).from(chatRooms)
+        .where(eq(chatRooms.id, await resolveRoomId(preDb, req.params.roomId))).limit(1);
+      if (!existing) return res.status(200).json({ ok: true, alreadyEnded: true });
       const access = await roomAndMember(req, res);
-      if (!access) return;
+      if (!access) {
+        // Ending twice is not an error: the room is already gone, which is the
+        // outcome asked for. (roomAndMember has already answered 401/410 itself.)
+        if (!res.headersSent) res.status(200).json({ ok: true, alreadyEnded: true });
+        return;
+      }
       if (!access.room.creatorToken || access.room.creatorToken !== access.token) {
         return fail(res, 403, "صاحب الغرفة بس هو اللي يقدر ينهيها.");
       }

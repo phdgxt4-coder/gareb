@@ -28,6 +28,8 @@ NODE_VERSION = "22"
 
 [functions]
 
+[functions.cleanup]
+
 [functions."*"]
 included_files = ["dist/public/index.html"]
 node_bundler = "none"

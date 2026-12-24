@@ -66,6 +66,15 @@ export const mediaParts = mysqlTable("media_parts", {
   size: int("size").notNull(),
 }, table => [uniqueIndex("media_parts_upload_idx_unique").on(table.uploadId, table.idx)]);
 
+// Quiet lines in the conversation: someone came in, someone's connection went.
+export const roomEvents = mysqlTable("room_events", {
+  id: int("id").autoincrement().primaryKey(),
+  roomId: varchar("room_id", { length: 48 }).notNull().references(() => chatRooms.id, { onDelete: "cascade" }),
+  kind: varchar("kind", { length: 16 }).notNull(),
+  guestNumber: int("guest_number").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, table => [index("room_events_room_idx").on(table.roomId, table.id)]);
+
 export const chatMessages = mysqlTable("chat_messages", {
   id: int("id").autoincrement().primaryKey(),
   roomId: varchar("room_id", { length: 48 }).notNull().references(() => chatRooms.id, { onDelete: "cascade" }),

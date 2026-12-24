@@ -29632,6 +29632,13 @@ var mediaParts = mysqlTable("media_parts", {
   bytes: mediumtext("bytes").notNull(),
   size: int("size").notNull()
 }, (table) => [uniqueIndex("media_parts_upload_idx_unique").on(table.uploadId, table.idx)]);
+var roomEvents = mysqlTable("room_events", {
+  id: int("id").autoincrement().primaryKey(),
+  roomId: varchar("room_id", { length: 48 }).notNull().references(() => chatRooms.id, { onDelete: "cascade" }),
+  kind: varchar("kind", { length: 16 }).notNull(),
+  guestNumber: int("guest_number").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull()
+}, (table) => [index("room_events_room_idx").on(table.roomId, table.id)]);
 var chatMessages = mysqlTable("chat_messages", {
   id: int("id").autoincrement().primaryKey(),
   roomId: varchar("room_id", { length: 48 }).notNull().references(() => chatRooms.id, { onDelete: "cascade" }),
@@ -30287,6 +30294,7 @@ function registerChatRoutes(app) {
         const guestNumber = locked.guestCount + 1;
         await tx.update(chatRooms).set({ guestCount: guestNumber }).where(eq(chatRooms.id, roomId));
         await tx.insert(chatParticipants).values({ roomId, token, guestNumber });
+        await tx.insert(roomEvents).values({ roomId, kind: "joined", guestNumber });
         return guestNumber;
       });
       if (!joined) {
@@ -30566,9 +30574,16 @@ function registerChatRoutes(app) {
       });
       res.flushHeaders?.();
       let lastId = Number(req.query.after || 0);
+      let lastEventId = Number(req.query.afterEvent || 0);
       let closed = false;
+      let announced = false;
       req.on("close", () => {
         closed = true;
+        if (!announced) {
+          announced = true;
+          void access.db.insert(roomEvents).values({ roomId: access.room.id, kind: "left", guestNumber: access.member.guestNumber }).catch(() => {
+          });
+        }
       });
       const started = Date.now();
       const send = (event, data) => {
@@ -30585,6 +30600,11 @@ data: ${JSON.stringify(data)}
         if (rows.length) {
           lastId = rows[rows.length - 1].id;
           send("messages", rows.map((m) => ({ ...m, body: decryptMessage(m.body), replyPreview: decryptMessage(m.replyPreview), media: m.kind === "text" ? null : `/api/chat/${access.room.id}/media/${m.id}` })));
+        }
+        const events = await access.db.select({ id: roomEvents.id, kind: roomEvents.kind, guestNumber: roomEvents.guestNumber, createdAt: roomEvents.createdAt }).from(roomEvents).where(and(eq(roomEvents.roomId, access.room.id), gt(roomEvents.id, lastEventId))).orderBy(asc(roomEvents.id)).limit(30);
+        if (events.length) {
+          lastEventId = events[events.length - 1].id;
+          send("events", events);
         }
         ticks += 1;
         if (ticks % 6 === 0) {

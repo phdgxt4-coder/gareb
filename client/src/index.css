@@ -49,3 +49,7 @@
   .chat-shell{padding-bottom:env(safe-area-inset-bottom)}
   .chat-header{padding-top:max(9px,env(safe-area-inset-top))}
 }
+.presence-line{display:flex;align-items:center;justify-content:center;gap:8px;margin:6px auto;padding:5px 11px;border-radius:9px;background:rgba(255,255,255,.03);color:#8b9a90;font-size:10px;max-width:min(100%,320px)}
+.presence-line time{color:#6f7f74;font-variant-numeric:tabular-nums}
+.message-row.pending{opacity:.62}
+.message-row.failed .bubble{outline:1px solid rgba(226,156,148,.5)}

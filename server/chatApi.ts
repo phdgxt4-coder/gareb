@@ -1,7 +1,7 @@
 import type { Express, Request, Response } from "express";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, sql } from "drizzle-orm";
-import { chatMessages, chatParticipants, chatRooms, mediaParts, roomCounter, uploadSessions } from "../drizzle/schema";
+import { chatMessages, chatParticipants, chatRooms, mediaParts, roomCounter, roomEvents, uploadSessions } from "../drizzle/schema";
 import { getDb } from "./db";
 import { decryptMessage, encryptMessage } from "./messageCrypto";
 import { LIMITS, clientIp, limit } from "./rateLimit";
@@ -230,6 +230,7 @@ export function registerChatRoutes(app: Express) {
         const guestNumber = locked.guestCount + 1;
         await tx.update(chatRooms).set({ guestCount: guestNumber }).where(eq(chatRooms.id, roomId));
         await tx.insert(chatParticipants).values({ roomId, token, guestNumber });
+        await tx.insert(roomEvents).values({ roomId, kind: "joined", guestNumber });
         return guestNumber;
       });
       if (!joined) {
@@ -532,8 +533,18 @@ export function registerChatRoutes(app: Express) {
       });
       res.flushHeaders?.();
       let lastId = Number(req.query.after || 0);
+      let lastEventId = Number(req.query.afterEvent || 0);
       let closed = false;
-      req.on("close", () => { closed = true; });
+      let announced = false;
+      req.on("close", () => {
+        closed = true;
+        // The phone's connection is the presence signal: when it drops, the room
+        // hears about it at once instead of waiting for a poll to notice.
+        if (!announced) {
+          announced = true;
+          void access.db.insert(roomEvents).values({ roomId: access.room.id, kind: "left", guestNumber: access.member.guestNumber }).catch(() => {});
+        }
+      });
       const started = Date.now();
       const send = (event: string, data: unknown) => { if (!closed) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
       await touchMember(access.db, access.token, access.member.lastSeenAt);
@@ -547,6 +558,12 @@ export function registerChatRoutes(app: Express) {
         if (rows.length) {
           lastId = rows[rows.length - 1].id;
           send("messages", rows.map(m => ({ ...m, body: decryptMessage(m.body), replyPreview: decryptMessage(m.replyPreview), media: m.kind === "text" ? null : `/api/chat/${access.room.id}/media/${m.id}` })));
+        }
+        const events = await access.db.select({ id: roomEvents.id, kind: roomEvents.kind, guestNumber: roomEvents.guestNumber, createdAt: roomEvents.createdAt })
+          .from(roomEvents).where(and(eq(roomEvents.roomId, access.room.id), gt(roomEvents.id, lastEventId))).orderBy(asc(roomEvents.id)).limit(30);
+        if (events.length) {
+          lastEventId = events[events.length - 1].id;
+          send("events", events);
         }
         ticks += 1;
         if (ticks % 6 === 0) {

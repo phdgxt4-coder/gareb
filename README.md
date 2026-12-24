@@ -1,5 +1,7 @@
 # غريب — دردشة مؤقتة
 
+**التطبيق شغّال هنا: https://ghareb.vercel.app** — ده التطبيق اللي بيشتغل، والكود بتاعه هنا في الريبو ده.
+
 Arabic-first disposable chat rooms. One press creates a room and a secret link; nobody signs up.
 The creator chooses an open or password-protected room and a retention time (minutes, hours, days,
 or no automatic deletion). The clock starts with the first message, then the room, its messages and

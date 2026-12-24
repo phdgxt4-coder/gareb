@@ -14,6 +14,16 @@ function ImageMessage({ roomId, messageId, token }: { roomId: string; messageId:
   return src ? <img className="chat-image" src={src} alt="صورة مرسلة في الدردشة" draggable={false} /> : <div className="image-loading">جاري تحميل الصورة…</div>;
 }
 
+
+// A dropped connection is not something to shout at a stranger in a chat. Network
+// failures retry silently and only surface as a calm line after several misses.
+const NETWORK_MESSAGE = "النت قطع. بنحاول نوصل تاني…";
+const isNetworkError = (value: unknown) => {
+  const message = value instanceof Error ? value.message : "";
+  return !message || /failed to fetch|networkerror|load failed|network request failed|fetch failed/i.test(message);
+};
+const friendlyError = (value: unknown, fallback: string) => (isNetworkError(value) ? fallback : (value as Error).message);
+
 export default function Chat({ roomId }: { roomId: string }) {
   const [token, setToken] = useState(() => sessionStorage.getItem(`ghareeb:${roomId}`) || "");
   const [password, setPassword] = useState("");
@@ -36,6 +46,7 @@ export default function Chat({ roomId }: { roomId: string }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const initialLoadedRef = useRef(false);
+  const missesRef = useRef(0);
   const lastId = useMemo(() => messages.reduce((max, item) => Math.max(max, item.id), 0), [messages]);
 
   const refresh = useCallback(async (currentToken: string, mode: "initial" | "recent" = "recent") => {
@@ -45,6 +56,7 @@ export default function Chat({ roomId }: { roomId: string }) {
     if (!response.ok) throw new Error("تعذر الاتصال بالغرفة.");
     const data = await response.json() as { room: RoomState; messages: ChatMessage[]; hasMore: boolean; members: Presence };
     setRoom(data.room); setHasOlder(data.hasMore); if (data.members) setPresence(data.members); setOffline(false);
+    setError(old => (old === NETWORK_MESSAGE ? "" : old));
     if (mode === "initial") { setMessages(data.messages); initialLoadedRef.current = true; }
     else if (mode === "recent") setMessages(old => { if (!data.messages.length) return []; const floor = data.messages[0].id; return [...old.filter(m => m.id < floor), ...data.messages]; });
   }, [roomId]);
@@ -53,17 +65,40 @@ export default function Chat({ roomId }: { roomId: string }) {
     try { const r = await fetch(`/api/chat/${roomId}/participants`, { headers: { "x-chat-token": currentToken }, cache: "no-store" }); if (r.ok) { const d = await r.json(); setMembers(d.participants); setPresence({ online: d.online, total: d.total }); } } catch {}
   }, [roomId]);
 
-  useEffect(() => { if (!token || ended) return; let alive = true; let running = false; const run = () => { if (running) return; running = true; void Promise.all([refresh(token, initialLoadedRef.current ? "recent" : "initial"), loadMembers(token)]).catch(e => { if (alive) { setOffline(true); setError(e instanceof Error ? e.message : "تعذر الاتصال."); } }).finally(() => { running = false; }); }; run(); const t = window.setInterval(run, 2800); return () => { alive = false; window.clearInterval(t); }; }, [token, ended, refresh, loadMembers]);
+  useEffect(() => {
+    if (!token || ended) return;
+    let alive = true;
+    let running = false;
+    const run = () => {
+      if (running || document.hidden) return;
+      running = true;
+      void Promise.all([refresh(token, initialLoadedRef.current ? "recent" : "initial"), loadMembers(token)])
+        .then(() => { if (alive) missesRef.current = 0; })
+        .catch(() => {
+          if (!alive) return;
+          setOffline(true);
+          missesRef.current += 1;
+          // One missed poll is normal on a phone; only speak up when it keeps failing.
+          if (missesRef.current >= 3) setError(NETWORK_MESSAGE);
+        })
+        .finally(() => { running = false; });
+    };
+    const onVisible = () => { if (!document.hidden) run(); };
+    run();
+    const t = window.setInterval(run, 2800);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { alive = false; window.clearInterval(t); document.removeEventListener("visibilitychange", onVisible); };
+  }, [token, ended, refresh, loadMembers]);
   useEffect(() => { const exp = room?.expiresAt ? new Date(room.expiresAt).getTime() : 0; if (!room) return; if (!room.retentionMinutes) { setRemaining("بدون حذف تلقائي"); return; } if (!exp) { setRemaining("يبدأ مع أول رسالة"); return; } const tick = () => { const n = exp-Date.now(); if(n<=0){setEnded(true);setRemaining("انتهت");return;} const h=Math.floor(n/3600000),m=Math.floor(n%3600000/60000),s=Math.floor(n%60000/1000);setRemaining(`${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}`); }; tick(); const t=window.setInterval(tick,1000); return()=>window.clearInterval(t); }, [room]);
   const previousLastId = useRef(0);
   useEffect(() => { if (lastId > previousLastId.current) { const el=scrollRef.current; if(el) el.scrollTo({top:el.scrollHeight,behavior:"smooth"}); } previousLastId.current = lastId; }, [lastId]);
 
-  async function joinWithPassword(value: string) { setBusy(true);setError("");try{const r=await fetch(`/api/chat/${roomId}/join`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:value})});const d=await r.json();if(!r.ok){if(r.status===410||r.status===404)setEnded(true);throw new Error(d.error||"تعذر الدخول.");}sessionStorage.setItem(`ghareeb:${roomId}`,d.token);setToken(d.token);}catch(x){setError(x instanceof Error?x.message:"حصلت مشكلة.");}finally{setBusy(false);} }
+  async function joinWithPassword(value: string) { setBusy(true);setError("");try{const r=await fetch(`/api/chat/${roomId}/join`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:value})});const d=await r.json();if(!r.ok){if(r.status===410||r.status===404)setEnded(true);throw new Error(d.error||"تعذر الدخول.");}sessionStorage.setItem(`ghareeb:${roomId}`,d.token);setToken(d.token);}catch(x){setError(friendlyError(x,"حصلت مشكلة."));}finally{setBusy(false);} }
   async function join(e: FormEvent) { e.preventDefault(); await joinWithPassword(password); }
   useEffect(() => { if (token) return; let active = true; void (async () => { try { const r = await fetch(`/api/chat/${roomId}/info`, { cache: "no-store" }); if (r.status === 410 || r.status === 404) { if(active)setEnded(true); return; } if (!r.ok) throw new Error("تعذر التحقق من الغرفة."); const data = await r.json() as {passwordRequired:boolean}; if (!active) return; setPasswordRequired(data.passwordRequired); if (!data.passwordRequired) await joinWithPassword(""); } catch (e) { if(active)setError(e instanceof Error?e.message:"تعذر التحقق من الغرفة."); } })(); return () => {active=false;}; }, [roomId, token]);
 
-  async function submitText(e: FormEvent) { e.preventDefault(); const body=draft.trim();if(!body||!token||busy)return;setBusy(true);setError("");try{const edit=editingId!==null;const editedId=editingId;const r=await fetch(edit?`/api/chat/${roomId}/messages/${editingId}`:`/api/chat/${roomId}/messages`,{method:edit?"PUT":"POST",headers:{"Content-Type":"application/json","x-chat-token":token},body:JSON.stringify(edit?{body}:{kind:"text",body,replyToId:replyTarget?.id})});const d=await r.json();if(!r.ok){if(r.status===410)setEnded(true);throw new Error(d.error||"تعذر إرسال الرسالة.");}setDraft("");setEditingId(null);setReplyTarget(null);if(edit&&editedId!==null)setMessages(old=>old.map(item=>item.id===editedId?{...item,body,editedAt:new Date().toISOString()}:item));else await refresh(token,"recent");}catch(x){setError(x instanceof Error?x.message:"تعذر إرسال الرسالة.");}finally{setBusy(false);} }
-  async function sendImage(file?: File) { if(!file||!token)return;if(!supported.has(file.type)){setError("اختار صورة JPG أو PNG أو GIF أو WebP.");return;}if(file.size>MAX_IMAGE_BYTES){setError("الصورة لازم تكون 3 ميغابايت أو أقل.");return;}setBusy(true);setError("");try{const dataUrl=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>typeof reader.result==="string"?resolve(reader.result):reject();reader.onerror=()=>reject();reader.readAsDataURL(file);});const r=await fetch(`/api/chat/${roomId}/messages`,{method:"POST",headers:{"Content-Type":"application/json","x-chat-token":token},body:JSON.stringify({kind:"image",imageBase64:dataUrl.split(",")[1],mimeType:file.type,replyToId:replyTarget?.id})});const d=await r.json();if(!r.ok)throw new Error(d.error||"تعذر إرسال الصورة.");setReplyTarget(null);await refresh(token,"recent");}catch(x){setError(x instanceof Error?x.message:"تعذر إرسال الصورة.");}finally{setBusy(false);if(fileRef.current)fileRef.current.value="";} }
+  async function submitText(e: FormEvent) { e.preventDefault(); const body=draft.trim();if(!body||!token||busy)return;setBusy(true);setError("");try{const edit=editingId!==null;const editedId=editingId;const r=await fetch(edit?`/api/chat/${roomId}/messages/${editingId}`:`/api/chat/${roomId}/messages`,{method:edit?"PUT":"POST",headers:{"Content-Type":"application/json","x-chat-token":token},body:JSON.stringify(edit?{body}:{kind:"text",body,replyToId:replyTarget?.id})});const d=await r.json();if(!r.ok){if(r.status===410)setEnded(true);throw new Error(d.error||"تعذر إرسال الرسالة.");}setDraft("");setEditingId(null);setReplyTarget(null);if(edit&&editedId!==null)setMessages(old=>old.map(item=>item.id===editedId?{...item,body,editedAt:new Date().toISOString()}:item));else await refresh(token,"recent");}catch(x){setError(friendlyError(x,"تعذر إرسال الرسالة."));}finally{setBusy(false);} }
+  async function sendImage(file?: File) { if(!file||!token)return;if(!supported.has(file.type)){setError("اختار صورة JPG أو PNG أو GIF أو WebP.");return;}if(file.size>MAX_IMAGE_BYTES){setError("الصورة لازم تكون 3 ميغابايت أو أقل.");return;}setBusy(true);setError("");try{const dataUrl=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>typeof reader.result==="string"?resolve(reader.result):reject();reader.onerror=()=>reject();reader.readAsDataURL(file);});const r=await fetch(`/api/chat/${roomId}/messages`,{method:"POST",headers:{"Content-Type":"application/json","x-chat-token":token},body:JSON.stringify({kind:"image",imageBase64:dataUrl.split(",")[1],mimeType:file.type,replyToId:replyTarget?.id})});const d=await r.json();if(!r.ok)throw new Error(d.error||"تعذر إرسال الصورة.");setReplyTarget(null);await refresh(token,"recent");}catch(x){setError(friendlyError(x,"تعذر إرسال الصورة."));}finally{setBusy(false);if(fileRef.current)fileRef.current.value="";} }
   async function loadOlder(){if(!token||!messages.length)return;const el=scrollRef.current;const height=el?.scrollHeight||0;const r=await fetch(`/api/chat/${roomId}/messages?before=${messages[0].id}`,{headers:{"x-chat-token":token},cache:"no-store"});if(!r.ok)return;const d=await r.json();setMessages(old=>[...d.messages,...old]);setHasOlder(d.hasMore);requestAnimationFrame(()=>{if(el)el.scrollTop+=el.scrollHeight-height;});}
   async function deleteMessage(id:number){if(!token||!window.confirm("تحذف الرسالة؟"))return;const r=await fetch(`/api/chat/${roomId}/messages/${id}`,{method:"DELETE",headers:{"x-chat-token":token}});if(r.ok)setMessages(old=>old.filter(item=>item.id!==id));else setError("تعذر حذف الرسالة.");}
   useEffect(()=>{ if(!room) return; const label = room.retentionMinutes ? (room.retentionMinutes % 60 === 0 ? `${room.retentionMinutes/60} ساعة` : `${room.retentionMinutes} دقيقة`) : "بدون حذف"; document.title = `غريب — ${label}`; return () => { document.title = "غريب — دردشة مؤقتة"; }; },[room]);

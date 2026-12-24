@@ -51,8 +51,12 @@ assert.ok(timeline.messages[0].editedAt);
 assert.equal(timeline.messages[1].replyPreview, "رسالة اختبار", "reply keeps a snapshot after the original is edited");
 
 const people = await (await jsonAuth(`/api/chat/${created.roomId}/participants`, joined.token)).json();
-assert.equal(people.count, 2);
+assert.equal(people.online, 2, "both members are present while they poll");
+assert.equal(people.total, 2, "total counts everyone who ever joined");
 assert.deepEqual(people.participants.map(person => person.guestNumber), [1, 2]);
+const timelineForCreator = await (await jsonAuth(`/api/chat/${created.roomId}/messages?recent=1`, created.token)).json();
+assert.equal(timelineForCreator.room.isCreator, true, "the creator sees that the room is theirs");
+assert.equal(timelineForCreator.members.online, 2);
 assert.equal((await jsonAuth(`/api/chat/${created.roomId}/messages?before=${initial.messages[0].id}`, joined.token)).status, 200, "older-message cursor is accepted");
 
 assert.equal((await jsonPost(`/api/chat/${created.roomId}/messages`, { kind: "file", body: "x" }, created.token)).status, 400, "other message types are rejected");
@@ -96,6 +100,10 @@ assert.equal(defaultRoom.guestNumber, 1);
 const defaultJoin = await (await jsonPost(`/api/chat/${defaultRoom.roomId}/join`, {})).json();
 assert.equal(defaultJoin.guestNumber, 2);
 
+assert.equal((await jsonAuth(`/api/chat/${created.roomId}`, joined.token, "DELETE")).status, 403, "a guest cannot end the room");
+assert.equal((await jsonAuth(`/api/chat/${open.roomId}`, open.token, "DELETE")).status, 200, "the creator can end the room early");
+assert.equal((await jsonAuth(`/api/chat/${open.roomId}/messages`, open.token)).status, 404, "an ended room is gone");
+
 const connection = await mysql.createConnection(process.env.DATABASE_URL);
 try {
   await connection.execute("UPDATE chat_rooms SET expires_at = UTC_TIMESTAMP() - INTERVAL 5 SECOND WHERE id = ?", [created.roomId]);
@@ -105,4 +113,4 @@ try {
 } finally {
   await connection.end();
 }
-console.log("Chat smoke test passed: password/open rooms, sequential names, custom/forever retention, text/image constraints, participant list, reply/edit/delete permissions, protected media, expiry, and cascade deletion.");
+console.log("Chat smoke test passed: password/open rooms, sequential names, custom/forever retention, text/image constraints, presence list, reply/edit/delete permissions, creator-only room end, protected media, expiry, and cascade deletion.");

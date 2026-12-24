@@ -30,3 +30,9 @@ export function decryptMessage(value: string | null): string | null {
 export function isEncryptedMessage(value: string | null): boolean {
   return value?.startsWith(`${PREFIX}.`) ?? false;
 }
+
+// A single key for the whole database: generate once, keep it in the host's
+// environment, and never rotate it while old messages must stay readable.
+export function generateKey(): string {
+  return randomBytes(32).toString("base64");
+}

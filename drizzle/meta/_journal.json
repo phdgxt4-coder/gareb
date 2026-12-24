@@ -5,22 +5,8 @@
     {
       "idx": 0,
       "version": "5",
-      "when": 1788785580464,
-      "tag": "0000_initial_users",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "5",
-      "when": 1798115790413,
-      "tag": "0001_thankful_slipstream",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "5",
-      "when": 1798117173893,
-      "tag": "0002_hesitant_absorbing_man",
+      "when": 1798126712055,
+      "tag": "0000_lean_toro",
       "breakpoints": true
     }
   ]

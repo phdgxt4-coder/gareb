@@ -1,17 +1,28 @@
 import type { Express, Request, Response } from "express";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { and, asc, desc, eq, gt, lt } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, lt, sql } from "drizzle-orm";
 import { chatMessages, chatParticipants, chatRooms } from "../drizzle/schema";
 import { getDb } from "./db";
 import { decryptMessage, encryptMessage } from "./messageCrypto";
+import { LIMITS, clientIp, limit } from "./rateLimit";
 
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_TEXT_CHARS = 4000;
+// Per-room ceilings: they bound how much one shared link can cost the database.
+const MAX_MESSAGES_PER_ROOM = 3000;
+const MAX_ROOM_IMAGE_BYTES = 40 * 1024 * 1024;
+// A member counts as present while their tab is polling; the poll runs every ~3s.
+const PRESENCE_WINDOW_MS = 90_000;
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 const newToken = (size = 24) => randomBytes(size).toString("base64url");
 
 function fail(res: Response, status: number, error: string) {
   res.status(status).json({ error });
+}
+
+function tooMany(res: Response, retryAfterSeconds: number, error: string) {
+  res.set("Retry-After", String(retryAfterSeconds));
+  fail(res, 429, error);
 }
 
 function passwordParts(password?: unknown) {
@@ -62,7 +73,7 @@ async function roomAndMember(req: Request, res: Response) {
     fail(res, 401, "انضم إلى الغرفة أولًا.");
     return null;
   }
-  const [member] = await db.select({ guestNumber: chatParticipants.guestNumber })
+  const [member] = await db.select({ guestNumber: chatParticipants.guestNumber, lastSeenAt: chatParticipants.lastSeenAt })
     .from(chatParticipants)
     .where(and(eq(chatParticipants.roomId, roomId), eq(chatParticipants.token, token)))
     .limit(1);
@@ -78,6 +89,12 @@ async function roomAndMember(req: Request, res: Response) {
   return { db, room, member, token };
 }
 
+/** Marks presence without writing on every poll: at most one update per member per 20s. */
+async function touchMember(db: NonNullable<Awaited<ReturnType<typeof getDb>>>, token: string, lastSeenAt: Date) {
+  if (Date.now() - lastSeenAt.getTime() < 20_000) return;
+  await db.update(chatParticipants).set({ lastSeenAt: new Date() }).where(eq(chatParticipants.token, token));
+}
+
 function imageKind(bytes: Buffer): string | null {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
   if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "image/png";
@@ -86,9 +103,24 @@ function imageKind(bytes: Buffer): string | null {
   return null;
 }
 
+const messageColumns = {
+  id: chatMessages.id,
+  senderNumber: chatMessages.senderNumber,
+  kind: chatMessages.kind,
+  body: chatMessages.body,
+  imageMime: chatMessages.imageMime,
+  createdAt: chatMessages.createdAt,
+  editedAt: chatMessages.editedAt,
+  replyToId: chatMessages.replyToId,
+  replyToNumber: chatMessages.replyToNumber,
+  replyPreview: chatMessages.replyPreview,
+};
+
 export function registerChatRoutes(app: Express) {
   app.post("/api/chat", async (req, res) => {
     try {
+      const creation = limit(`create:${clientIp(req)}`, LIMITS.createRoomPerIp.max, LIMITS.createRoomPerIp.windowMs);
+      if (!creation.ok) return tooMany(res, creation.retryAfterSeconds, "عملت غرف كتير من نفس الجهاز. جرّب بعد شوية.");
       let credentials: ReturnType<typeof passwordParts>;
       try { credentials = passwordParts(req.body?.password); }
       catch (error) { return fail(res, 400, error instanceof Error ? error.message : "كلمة المرور غير صالحة."); }
@@ -97,16 +129,17 @@ export function registerChatRoutes(app: Express) {
       const retentionMinutes = req.body?.retentionMinutes === null ? null : Number(req.body?.retentionMinutes ?? 420);
       if (retentionMinutes !== null && (!Number.isSafeInteger(retentionMinutes) || retentionMinutes < 1 || retentionMinutes > 3_000_000)) return fail(res, 400, "مدة الاحتفاظ لازم تكون من دقيقة إلى 3,000,000 دقيقة.");
       const roomId = newToken(24);
+      const token = newToken();
       await db.insert(chatRooms).values({
         id: roomId,
+        creatorToken: token,
         passwordSalt: credentials?.salt ?? null,
         passwordHash: credentials?.hash ?? null,
         retentionMinutes,
+        guestCount: 1,
       });
-      const token = newToken();
-      await db.update(chatRooms).set({ guestCount: 1 }).where(eq(chatRooms.id, roomId));
       await db.insert(chatParticipants).values({ roomId, token, guestNumber: 1 });
-      res.status(201).json({ roomId, token, guestNumber: 1 });
+      res.status(201).json({ roomId, token, guestNumber: 1, isCreator: true });
     } catch (error) {
       console.error("Create chat failed:", error instanceof Error ? error.message : "unknown");
       fail(res, 500, "تعذر إنشاء الغرفة. حاول مرة أخرى.");
@@ -119,14 +152,17 @@ export function registerChatRoutes(app: Express) {
       if (await eraseExpiredRoom(roomId)) return fail(res, 410, "انتهى وقت هذه الغرفة، والرابط لم يعد صالحًا.");
       const db = await dbOrFail(res);
       if (!db) return;
-      const [room] = await db.select({ passwordHash: chatRooms.passwordHash, expiresAt: chatRooms.expiresAt })
+      const [room] = await db.select({ passwordHash: chatRooms.passwordHash, expiresAt: chatRooms.expiresAt, retentionMinutes: chatRooms.retentionMinutes })
         .from(chatRooms).where(eq(chatRooms.id, roomId)).limit(1);
       if (!room) return fail(res, 404, "هذا الرابط غير موجود أو لم يعد صالحًا.");
       if (room.expiresAt && room.expiresAt.getTime() <= Date.now()) {
         await db.delete(chatRooms).where(eq(chatRooms.id, roomId));
         return fail(res, 410, "انتهى وقت هذه الغرفة، والرابط لم يعد صالحًا.");
       }
-      res.set("Cache-Control", "no-store").json({ passwordRequired: Boolean(room.passwordHash) });
+      res.set("Cache-Control", "no-store").json({
+        passwordRequired: Boolean(room.passwordHash),
+        retentionMinutes: room.retentionMinutes,
+      });
     } catch (error) {
       console.error("Read room info failed:", error instanceof Error ? error.message : "unknown");
       fail(res, 500, "تعذر التحقق من الغرفة.");
@@ -136,6 +172,8 @@ export function registerChatRoutes(app: Express) {
   app.post("/api/chat/:roomId/join", async (req, res) => {
     try {
       const roomId = req.params.roomId;
+      const attempt = limit(`join:${clientIp(req)}:${roomId}`, LIMITS.joinPerRoom.max, LIMITS.joinPerRoom.windowMs);
+      if (!attempt.ok) return tooMany(res, attempt.retryAfterSeconds, "محاولات دخول كتير على الغرفة دي. استنى شوية وجرّب تاني.");
       if (await eraseExpiredRoom(roomId)) return fail(res, 410, "انتهى وقت هذه الغرفة، والرابط لم يعد صالحًا.");
       const db = await dbOrFail(res);
       if (!db) return;
@@ -158,7 +196,7 @@ export function registerChatRoutes(app: Express) {
         await eraseExpiredRoom(roomId);
         return fail(res, 410, "انتهى وقت هذه الغرفة، والرابط لم يعد صالحًا.");
       }
-      res.json({ token, guestNumber: joined });
+      res.json({ token, guestNumber: joined, isCreator: false });
     } catch (error) {
       console.error("Join chat failed:", error instanceof Error ? error.message : "unknown");
       fail(res, 500, "تعذر دخول الغرفة. حاول مرة أخرى.");
@@ -169,32 +207,46 @@ export function registerChatRoutes(app: Express) {
     try {
       const access = await roomAndMember(req, res);
       if (!access) return;
+      await touchMember(access.db, access.token, access.member.lastSeenAt);
       const after = Number(req.query.after || 0);
       const before = Number(req.query.before || 0);
       let messages;
       if (req.query.recent === "1") {
-        const recent = await access.db.select({ id: chatMessages.id, senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body, imageMime: chatMessages.imageMime, createdAt: chatMessages.createdAt, editedAt: chatMessages.editedAt, replyToId: chatMessages.replyToId, replyToNumber: chatMessages.replyToNumber, replyPreview: chatMessages.replyPreview })
+        const recent = await access.db.select(messageColumns)
           .from(chatMessages).where(eq(chatMessages.roomId, access.room.id)).orderBy(desc(chatMessages.id)).limit(81);
         messages = recent.reverse();
       } else if (Number.isSafeInteger(after) && after > 0) {
-        messages = await access.db.select({ id: chatMessages.id, senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body, imageMime: chatMessages.imageMime, createdAt: chatMessages.createdAt, editedAt: chatMessages.editedAt, replyToId: chatMessages.replyToId, replyToNumber: chatMessages.replyToNumber, replyPreview: chatMessages.replyPreview })
+        messages = await access.db.select(messageColumns)
           .from(chatMessages).where(and(eq(chatMessages.roomId, access.room.id), gt(chatMessages.id, after)))
           .orderBy(asc(chatMessages.id)).limit(80);
       } else if (Number.isSafeInteger(before) && before > 0) {
-        const older = await access.db.select({ id: chatMessages.id, senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body, imageMime: chatMessages.imageMime, createdAt: chatMessages.createdAt, editedAt: chatMessages.editedAt, replyToId: chatMessages.replyToId, replyToNumber: chatMessages.replyToNumber, replyPreview: chatMessages.replyPreview })
+        const older = await access.db.select(messageColumns)
           .from(chatMessages).where(and(eq(chatMessages.roomId, access.room.id), lt(chatMessages.id, before)))
           .orderBy(desc(chatMessages.id)).limit(81);
         messages = older.reverse();
       } else {
-        const recent = await access.db.select({ id: chatMessages.id, senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body, imageMime: chatMessages.imageMime, createdAt: chatMessages.createdAt, editedAt: chatMessages.editedAt, replyToId: chatMessages.replyToId, replyToNumber: chatMessages.replyToNumber, replyPreview: chatMessages.replyPreview })
+        const recent = await access.db.select(messageColumns)
           .from(chatMessages).where(eq(chatMessages.roomId, access.room.id))
           .orderBy(desc(chatMessages.id)).limit(81);
         messages = recent.reverse();
       }
       const hasMore = messages.length > 80;
       if (hasMore) messages = before > 0 ? messages.slice(1) : messages.slice(-80);
+      const [presence] = await access.db.select({
+        online: sql<number>`count(*)`,
+      }).from(chatParticipants).where(and(
+        eq(chatParticipants.roomId, access.room.id),
+        gte(chatParticipants.lastSeenAt, new Date(Date.now() - PRESENCE_WINDOW_MS)),
+      ));
       res.set("Cache-Control", "no-store").json({
-        room: { guestNumber: access.member.guestNumber, startedAt: access.room.startedAt, expiresAt: access.room.expiresAt, retentionMinutes: access.room.retentionMinutes },
+        room: {
+          guestNumber: access.member.guestNumber,
+          startedAt: access.room.startedAt,
+          expiresAt: access.room.expiresAt,
+          retentionMinutes: access.room.retentionMinutes,
+          isCreator: Boolean(access.room.creatorToken) && access.room.creatorToken === access.token,
+        },
+        members: { online: Number(presence?.online ?? 0), total: access.room.guestCount },
         messages: messages.map(message => ({ ...message, body: decryptMessage(message.body), replyPreview: decryptMessage(message.replyPreview), media: message.kind === "image" ? `/api/chat/${access.room.id}/media/${message.id}` : null })),
         hasMore,
       });
@@ -208,9 +260,16 @@ export function registerChatRoutes(app: Express) {
     try {
       const access = await roomAndMember(req, res);
       if (!access) return;
-      const participants = await access.db.select({ guestNumber: chatParticipants.guestNumber, joinedAt: chatParticipants.joinedAt })
-        .from(chatParticipants).where(eq(chatParticipants.roomId, access.room.id)).orderBy(asc(chatParticipants.guestNumber));
-      res.set("Cache-Control", "no-store").json({ count: participants.length, participants });
+      const onlineSince = new Date(Date.now() - PRESENCE_WINDOW_MS);
+      const online = await access.db.select({ guestNumber: chatParticipants.guestNumber, joinedAt: chatParticipants.joinedAt, lastSeenAt: chatParticipants.lastSeenAt })
+        .from(chatParticipants)
+        .where(and(eq(chatParticipants.roomId, access.room.id), gte(chatParticipants.lastSeenAt, onlineSince)))
+        .orderBy(asc(chatParticipants.guestNumber));
+      res.set("Cache-Control", "no-store").json({
+        online: online.length,
+        total: access.room.guestCount,
+        participants: online,
+      });
     } catch (error) {
       console.error("Read participants failed:", error instanceof Error ? error.message : "unknown");
       fail(res, 500, "تعذر تحميل قائمة الأعضاء.");
@@ -221,12 +280,16 @@ export function registerChatRoutes(app: Express) {
     try {
       const access = await roomAndMember(req, res);
       if (!access) return;
+      const kind = req.body?.kind;
+      const sendLimit = kind === "image" ? LIMITS.imagesPerToken : LIMITS.messagesPerToken;
+      const send = limit(`send:${access.token}`, sendLimit.max, sendLimit.windowMs);
+      if (!send.ok) return tooMany(res, send.retryAfterSeconds, kind === "image" ? "بعت صور كتير بسرعة. استنى شوية." : "بتبعت بسرعة زيادة. استنى شوية.");
+      if (access.room.messageCount >= MAX_MESSAGES_PER_ROOM) return fail(res, 409, "الغرفة وصلت لحد الرسائل. اعمل غرفة جديدة.");
       const now = new Date();
       if (access.room.expiresAt && access.room.expiresAt.getTime() <= now.getTime()) {
         await access.db.delete(chatRooms).where(eq(chatRooms.id, access.room.id));
         return fail(res, 410, "انتهى وقت هذه الغرفة.");
       }
-      const kind = req.body?.kind;
       if (kind === "text") {
         const body = typeof req.body?.body === "string" ? req.body.body.trim() : "";
         if (!body || body.length > MAX_TEXT_CHARS) return fail(res, 400, "اكتب رسالة من حرف إلى 4000 حرف.");
@@ -234,7 +297,7 @@ export function registerChatRoutes(app: Express) {
           const [locked] = await tx.select().from(chatRooms).where(eq(chatRooms.id, access.room.id)).limit(1).for("update");
           if (!locked || (locked.expiresAt && locked.expiresAt.getTime() <= Date.now())) throw new Error("ROOM_EXPIRED");
           const expiresAt = locked.expiresAt ?? (locked.retentionMinutes === null ? null : new Date(Date.now() + locked.retentionMinutes * 60_000));
-          await tx.update(chatRooms).set({ startedAt: locked.startedAt ?? now, expiresAt }).where(eq(chatRooms.id, locked.id));
+          await tx.update(chatRooms).set({ startedAt: locked.startedAt ?? now, expiresAt, messageCount: locked.messageCount + 1 }).where(eq(chatRooms.id, locked.id));
           let replyToId: number | null = null, replyToNumber: number | null = null, replyPreview: string | null = null;
           if (req.body?.replyToId !== undefined && req.body?.replyToId !== null) {
             replyToId = Number(req.body.replyToId);
@@ -255,11 +318,18 @@ export function registerChatRoutes(app: Express) {
         const bytes = Buffer.from(base64, "base64");
         const detectedMime = imageKind(bytes);
         if (bytes.length > MAX_IMAGE_BYTES || detectedMime !== claimedMime) return fail(res, 400, "محتوى الملف لا يطابق نوع صورة مدعوم.");
+        if (access.room.imageBytesTotal + bytes.length > MAX_ROOM_IMAGE_BYTES) return fail(res, 409, "الغرفة وصلت لحد مساحة الصور. اعمل غرفة جديدة.");
         await access.db.transaction(async tx => {
           const [locked] = await tx.select().from(chatRooms).where(eq(chatRooms.id, access.room.id)).limit(1).for("update");
           if (!locked || (locked.expiresAt && locked.expiresAt.getTime() <= Date.now())) throw new Error("ROOM_EXPIRED");
+          if (locked.imageBytesTotal + bytes.length > MAX_ROOM_IMAGE_BYTES) throw new Error("ROOM_IMAGE_CAP");
           const expiresAt = locked.expiresAt ?? (locked.retentionMinutes === null ? null : new Date(Date.now() + locked.retentionMinutes * 60_000));
-          await tx.update(chatRooms).set({ startedAt: locked.startedAt ?? now, expiresAt }).where(eq(chatRooms.id, locked.id));
+          await tx.update(chatRooms).set({
+            startedAt: locked.startedAt ?? now,
+            expiresAt,
+            messageCount: locked.messageCount + 1,
+            imageBytesTotal: locked.imageBytesTotal + bytes.length,
+          }).where(eq(chatRooms.id, locked.id));
           let replyToId: number | null = null, replyToNumber: number | null = null, replyPreview: string | null = null;
           if (req.body?.replyToId !== undefined && req.body?.replyToId !== null) {
             replyToId = Number(req.body.replyToId);
@@ -269,7 +339,7 @@ export function registerChatRoutes(app: Express) {
             replyToNumber = parent.senderNumber;
             replyPreview = parent.kind === "image" ? "صورة" : (decryptMessage(parent.body) || "").slice(0, 240);
           }
-          await tx.insert(chatMessages).values({ roomId: locked.id, senderNumber: access.member.guestNumber, kind: "image", imageMime: detectedMime, imageBytes: encryptMessage(bytes.toString("base64")), replyToId, replyToNumber, replyPreview: replyPreview === null ? null : encryptMessage(replyPreview) });
+          await tx.insert(chatMessages).values({ roomId: locked.id, senderNumber: access.member.guestNumber, kind: "image", imageMime: detectedMime, imageBytes: encryptMessage(bytes.toString("base64")), imageByteSize: bytes.length, replyToId, replyToNumber, replyPreview: replyPreview === null ? null : encryptMessage(replyPreview) });
         });
       } else {
         return fail(res, 400, "المتاح في الغرفة هو النص والصور فقط.");
@@ -280,6 +350,7 @@ export function registerChatRoutes(app: Express) {
         await (await getDb())?.delete(chatRooms).where(eq(chatRooms.id, req.params.roomId));
         return fail(res, 410, "انتهى وقت هذه الغرفة.");
       }
+      if (error instanceof Error && error.message === "ROOM_IMAGE_CAP") return fail(res, 409, "الغرفة وصلت لحد مساحة الصور. اعمل غرفة جديدة.");
       if (error instanceof Error && error.message === "INVALID_REPLY") return fail(res, 400, "الرسالة المراد الرد عليها لم تعد موجودة.");
       console.error("Send chat message failed:", error instanceof Error ? error.message : "unknown");
       fail(res, 500, "تعذر إرسال الرسالة.");
@@ -290,6 +361,8 @@ export function registerChatRoutes(app: Express) {
     try {
       const access = await roomAndMember(req, res);
       if (!access) return;
+      const edit = limit(`edit:${access.token}`, LIMITS.editsPerToken.max, LIMITS.editsPerToken.windowMs);
+      if (!edit.ok) return tooMany(res, edit.retryAfterSeconds, "عدّلت كتير بسرعة. استنى شوية.");
       const messageId = Number(req.params.messageId);
       const body = typeof req.body?.body === "string" ? req.body.body.trim() : "";
       if (!Number.isSafeInteger(messageId) || messageId < 1 || !body || body.length > MAX_TEXT_CHARS) return fail(res, 400, "الرسالة المعدّلة لازم تكون من حرف إلى 4000 حرف.");
@@ -318,6 +391,22 @@ export function registerChatRoutes(app: Express) {
     }
   });
 
+  // The creator can end the room before its time: everything goes with it.
+  app.delete("/api/chat/:roomId", async (req, res) => {
+    try {
+      const access = await roomAndMember(req, res);
+      if (!access) return;
+      if (!access.room.creatorToken || access.room.creatorToken !== access.token) {
+        return fail(res, 403, "صاحب الغرفة بس هو اللي يقدر ينهيها.");
+      }
+      await access.db.delete(chatRooms).where(eq(chatRooms.id, access.room.id));
+      res.json({ ok: true });
+    } catch (error) {
+      console.error("End room failed:", error instanceof Error ? error.message : "unknown");
+      fail(res, 500, "تعذر إنهاء الغرفة.");
+    }
+  });
+
   app.get("/api/chat/:roomId/media/:messageId", async (req, res) => {
     try {
       const access = await roomAndMember(req, res);
@@ -337,7 +426,7 @@ export function registerChatRoutes(app: Express) {
     }
   });
 
-  // Best-effort purge while the service is running; all access paths also enforce expiry.
+  // Best-effort purge while the service is running; every access path also enforces expiry.
   const cleanup = async () => {
     try {
       const db = await getDb();

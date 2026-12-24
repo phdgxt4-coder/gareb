@@ -1,7 +1,8 @@
 node_modules
 dist
 .git
+.github
+*.log
 .env
 .env.*
-.manus-logs
-*.manus-starter-*
+!.env.example

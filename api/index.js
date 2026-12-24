@@ -30866,6 +30866,9 @@ async function createApp(options) {
     res.set("Cache-Control", "no-store").json({ status: "ok", database: isDatabaseConfigured() ? "configured" : "missing" });
   });
   registerChatRoutes(app);
+  app.all("/api/*", (_req, res) => {
+    res.status(404).set("Cache-Control", "no-store").json({ error: "\u0627\u0644\u0645\u0633\u0627\u0631 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F." });
+  });
   if (options.production) {
     registerRoomPage(app, options.distPath);
     serveStatic(app, options.distPath);

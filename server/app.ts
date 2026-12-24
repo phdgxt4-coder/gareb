@@ -31,6 +31,12 @@ export async function createApp(options: { production: boolean; distPath: string
   });
   registerChatRoutes(app);
 
+  // An unknown API path is a JSON 404, never the app shell: a missing route must
+  // not look like a success to a client or to a test.
+  app.all("/api/*", (_req, res) => {
+    res.status(404).set("Cache-Control", "no-store").json({ error: "المسار غير موجود." });
+  });
+
   if (options.production) {
     registerRoomPage(app, options.distPath);
     serveStatic(app, options.distPath);

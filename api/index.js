@@ -53347,11 +53347,18 @@ async function createApp(options) {
 // server/vercel.ts
 var appPromise = null;
 async function handler(req, res) {
-  if (!appPromise) {
-    appPromise = createApp({ production: true, distPath: import_node_path3.default.resolve(process.cwd(), "dist", "public") });
+  try {
+    if (!appPromise) {
+      appPromise = createApp({ production: true, distPath: import_node_path3.default.resolve(process.cwd(), "dist", "public") });
+    }
+    const app = await appPromise;
+    return app(req, res);
+  } catch (error) {
+    console.error("serverless boot failed:", error);
+    res.statusCode = 500;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ bootError: error instanceof Error ? `${error.message} | ${error.stack?.split("\n").slice(0, 4).join(" ")}` : String(error) }));
   }
-  const app = await appPromise;
-  return app(req, res);
 }
 /*! Bundled license information:
 

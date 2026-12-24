@@ -29632,16 +29632,6 @@ var mediaParts = mysqlTable("media_parts", {
   bytes: mediumtext("bytes").notNull(),
   size: int("size").notNull()
 }, (table) => [uniqueIndex("media_parts_upload_idx_unique").on(table.uploadId, table.idx)]);
-var backupMessages = mysqlTable("backup_messages", {
-  id: int("id").autoincrement().primaryKey(),
-  roomNumber: int("room_number").notNull(),
-  senderNumber: int("sender_number").notNull(),
-  kind: varchar("kind", { length: 16 }).notNull(),
-  body: text("body"),
-  fileName: varchar("file_name", { length: 180 }),
-  sentAt: timestamp("sent_at").notNull(),
-  backedUpAt: timestamp("backed_up_at").defaultNow().notNull()
-}, (table) => [index("backup_messages_room_idx").on(table.roomNumber)]);
 var chatMessages = mysqlTable("chat_messages", {
   id: int("id").autoincrement().primaryKey(),
   roomId: varchar("room_id", { length: 48 }).notNull().references(() => chatRooms.id, { onDelete: "cascade" }),
@@ -30762,53 +30752,6 @@ data: ${JSON.stringify(data)}
     } catch (error) {
       console.error("Read chat media failed:", error instanceof Error ? error.message : "unknown");
       fail(res, 500, "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u0645\u0644\u0641.");
-    }
-  });
-  app.get("/api/cron/backup", async (_req, res) => {
-    try {
-      const db = await getDb();
-      if (!db) return res.status(503).json({ ok: false });
-      const rooms = await db.select({ id: chatRooms.id, roomNumber: chatRooms.roomNumber }).from(chatRooms);
-      let copied = 0;
-      for (const room of rooms) {
-        const rows = await db.select({
-          id: chatMessages.id,
-          senderNumber: chatMessages.senderNumber,
-          kind: chatMessages.kind,
-          body: chatMessages.body,
-          fileName: chatMessages.fileName,
-          createdAt: chatMessages.createdAt
-        }).from(chatMessages).where(eq(chatMessages.roomId, room.id)).orderBy(asc(chatMessages.id));
-        const already = await db.select({ n: sql`count(*)` }).from(backupMessages).where(eq(backupMessages.roomNumber, room.roomNumber));
-        if (Number(already[0]?.n ?? 0) >= rows.length) continue;
-        if (!rows.length) continue;
-        await db.insert(backupMessages).values(rows.map((row) => ({
-          roomNumber: room.roomNumber,
-          senderNumber: row.senderNumber,
-          kind: row.kind,
-          body: row.kind === "text" ? decryptMessage(row.body) : null,
-          fileName: row.fileName,
-          sentAt: row.createdAt
-        })));
-        copied += rows.length;
-      }
-      res.set("Cache-Control", "no-store").json({ ok: true, rooms: rooms.length, copied });
-    } catch (error) {
-      console.error("Backup failed:", error instanceof Error ? error.message : "unknown");
-      res.status(500).json({ ok: false });
-    }
-  });
-  app.get("/api/cron/restore/:roomNumber", async (req, res) => {
-    try {
-      const db = await getDb();
-      if (!db) return res.status(503).json({ ok: false });
-      const roomNumber = Number(req.params.roomNumber);
-      if (!Number.isSafeInteger(roomNumber)) return res.status(400).json({ ok: false });
-      const rows = await db.select().from(backupMessages).where(eq(backupMessages.roomNumber, roomNumber)).orderBy(asc(backupMessages.sentAt), asc(backupMessages.id));
-      res.set("Cache-Control", "no-store").json({ ok: true, roomNumber, count: rows.length, messages: rows.map((r) => ({ from: `\u063A\u0631\u064A\u0628 ${r.senderNumber}`, kind: r.kind, text: r.body, file: r.fileName, at: r.sentAt })) });
-    } catch (error) {
-      console.error("Restore read failed:", error instanceof Error ? error.message : "unknown");
-      res.status(500).json({ ok: false });
     }
   });
   app.get("/api/cron/cleanup", async (_req, res) => {

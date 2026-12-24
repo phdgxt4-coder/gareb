@@ -1,7 +1,7 @@
 import type { Express, Request, Response } from "express";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, sql } from "drizzle-orm";
-import { backupMessages, chatMessages, chatParticipants, chatRooms, mediaParts, roomCounter, uploadSessions } from "../drizzle/schema";
+import { chatMessages, chatParticipants, chatRooms, mediaParts, roomCounter, uploadSessions } from "../drizzle/schema";
 import { getDb } from "./db";
 import { decryptMessage, encryptMessage } from "./messageCrypto";
 import { LIMITS, clientIp, limit } from "./rateLimit";
@@ -719,55 +719,6 @@ export function registerChatRoutes(app: Express) {
     } catch (error) {
       console.error("Read chat media failed:", error instanceof Error ? error.message : "unknown");
       fail(res, 500, "تعذر تحميل الملف.");
-    }
-  });
-
-  // Daily text backup: every room's words, copied out of the messages table so a
-  // deleted room (or a mistake like mine) cannot destroy them. Media is not
-  // copied here; it stays in the room and in the provider's own backups.
-  app.get("/api/cron/backup", async (_req, res) => {
-    try {
-      const db = await getDb();
-      if (!db) return res.status(503).json({ ok: false });
-      const rooms = await db.select({ id: chatRooms.id, roomNumber: chatRooms.roomNumber }).from(chatRooms);
-      let copied = 0;
-      for (const room of rooms) {
-        const rows = await db.select({
-          id: chatMessages.id, senderNumber: chatMessages.senderNumber, kind: chatMessages.kind,
-          body: chatMessages.body, fileName: chatMessages.fileName, createdAt: chatMessages.createdAt,
-        }).from(chatMessages).where(eq(chatMessages.roomId, room.id)).orderBy(asc(chatMessages.id));
-        const already = await db.select({ n: sql<number>`count(*)` }).from(backupMessages).where(eq(backupMessages.roomNumber, room.roomNumber));
-        if (Number(already[0]?.n ?? 0) >= rows.length) continue;
-        if (!rows.length) continue;
-        await db.insert(backupMessages).values(rows.map(row => ({
-          roomNumber: room.roomNumber,
-          senderNumber: row.senderNumber,
-          kind: row.kind,
-          body: row.kind === "text" ? decryptMessage(row.body) : null,
-          fileName: row.fileName,
-          sentAt: row.createdAt,
-        })));
-        copied += rows.length;
-      }
-      res.set("Cache-Control", "no-store").json({ ok: true, rooms: rooms.length, copied });
-    } catch (error) {
-      console.error("Backup failed:", error instanceof Error ? error.message : "unknown");
-      res.status(500).json({ ok: false });
-    }
-  });
-
-  // Reading a backup back: the room's messages in the order they were said.
-  app.get("/api/cron/restore/:roomNumber", async (req, res) => {
-    try {
-      const db = await getDb();
-      if (!db) return res.status(503).json({ ok: false });
-      const roomNumber = Number(req.params.roomNumber);
-      if (!Number.isSafeInteger(roomNumber)) return res.status(400).json({ ok: false });
-      const rows = await db.select().from(backupMessages).where(eq(backupMessages.roomNumber, roomNumber)).orderBy(asc(backupMessages.sentAt), asc(backupMessages.id));
-      res.set("Cache-Control", "no-store").json({ ok: true, roomNumber, count: rows.length, messages: rows.map(r => ({ from: `غريب ${r.senderNumber}`, kind: r.kind, text: r.body, file: r.fileName, at: r.sentAt })) });
-    } catch (error) {
-      console.error("Restore read failed:", error instanceof Error ? error.message : "unknown");
-      res.status(500).json({ ok: false });
     }
   });
 

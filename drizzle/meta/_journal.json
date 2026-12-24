@@ -50,6 +50,13 @@
       "when": 1798140674248,
       "tag": "0006_green_rictor",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "5",
+      "when": 1798140791499,
+      "tag": "0007_mean_wind_dancer",
+      "breakpoints": true
     }
   ]
 }

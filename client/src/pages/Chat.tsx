@@ -1,4 +1,5 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { applyRoomTheme } from "@/lib/theme";
 import { ArrowRight, Check, Clock3, ImagePlus, LockKeyhole, MessageCircle, Pencil, Reply, Send, ShieldCheck, Trash2, Users, X } from "lucide-react";
 
 type ChatMessage = { id: number; senderNumber: number; kind: "text" | "image" | "file"; body: string | null; imageMime: string | null; imageByteSize?: number | null; fileName?: string | null; createdAt: string; editedAt?: string | null; replyToId?: number | null; replyToNumber?: number | null; replyPreview?: string | null; media: string | null };
@@ -130,6 +131,7 @@ const friendlyError = (value: unknown, fallback: string) => {
 };
 
 export default function Chat({ roomId }: { roomId: string }) {
+  useEffect(() => applyRoomTheme(roomId), [roomId]);
   const [token, setToken] = useState(() => sessionStorage.getItem(`ghareeb:${roomId}`) || "");
   const [password, setPassword] = useState("");
   const [passwordRequired, setPasswordRequired] = useState<boolean | null>(null);

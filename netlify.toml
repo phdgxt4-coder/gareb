@@ -1,0 +1,32 @@
+[build]
+  command = "pnpm build"
+  publish = "dist/public"
+  functions = "netlify/functions"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[functions]
+  node_bundler = "none"
+  included_files = ["dist/public/index.html"]
+
+# The API and the room pages are one Express app inside one function.
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/api"
+  status = 200
+
+[[redirects]]
+  from = "/c/*"
+  to = "/.netlify/functions/api"
+  status = 200
+
+[[redirects]]
+  from = "/:room"
+  to = "/.netlify/functions/api"
+  status = 200
+
+[[redirects]]
+  from = "/404"
+  to = "/.netlify/functions/api"
+  status = 200

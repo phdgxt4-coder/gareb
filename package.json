@@ -6,7 +6,7 @@
   "license": "MIT",
   "scripts": {
     "dev": "NODE_ENV=development tsx watch server/index.ts",
-    "build": "vite build && esbuild server/index.ts --platform=node --packages=external --bundle --format=esm --outdir=dist --loader:.wasm=base64 --loader:.ttf=base64 && esbuild server/vercel.ts --platform=node --bundle --format=cjs --outfile=api/index.js --external:vite --external:../vite.config --external:mysql2 --loader:.wasm=base64 --loader:.ttf=base64",
+    "build": "vite build && esbuild server/index.ts --platform=node --packages=external --bundle --format=esm --outdir=dist --loader:.wasm=base64 --loader:.ttf=base64 && esbuild server/vercel.ts --platform=node --bundle --format=cjs --outfile=api/index.js --external:vite --external:../vite.config --external:mysql2 --loader:.wasm=base64 --loader:.ttf=base64 && esbuild server/netlify.ts --platform=node --bundle --format=cjs --outfile=netlify/functions/api.js --external:vite --external:../vite.config --external:@vitejs/devtools/config --loader:.wasm=base64 --loader:.ttf=base64",
     "start": "NODE_ENV=production node dist/index.js",
     "check": "tsc --noEmit",
     "format": "prettier --write .",
@@ -27,6 +27,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "satori": "^0.67.1",
+    "serverless-http": "^4.0.0",
     "tailwind-merge": "^3.7.3",
     "wouter": "^3.3.5"
   },

@@ -30321,6 +30321,11 @@ function registerChatRoutes(app) {
       }
       const hasMore = messages.length > 80;
       if (hasMore) messages = before > 0 ? messages.slice(1) : messages.slice(-80);
+      const [activeUpload] = await access.db.select({ guestNumber: chatParticipants.guestNumber, createdAt: uploadSessions.createdAt }).from(uploadSessions).innerJoin(chatParticipants, eq(chatParticipants.token, uploadSessions.token)).where(and(
+        eq(uploadSessions.roomId, access.room.id),
+        isNull(uploadSessions.completedAt),
+        gt(uploadSessions.createdAt, new Date(Date.now() - 45e3))
+      )).orderBy(desc(uploadSessions.createdAt)).limit(1);
       const [presence] = await access.db.select({
         online: sql`count(*)`
       }).from(chatParticipants).where(and(
@@ -30336,7 +30341,8 @@ function registerChatRoutes(app) {
           isCreator: Boolean(access.room.creatorToken) && access.room.creatorToken === access.token,
           mediaBytesUsed: access.room.imageBytesTotal,
           mediaLimitBytes: MAX_ROOM_IMAGE_BYTES,
-          maxFileBytes: MAX_FILE_BYTES
+          maxFileBytes: MAX_FILE_BYTES,
+          uploading: activeUpload ? { guestNumber: activeUpload.guestNumber, at: activeUpload.createdAt } : null
         },
         members: { online: Number(presence?.online ?? 0), total: access.room.guestCount },
         messages: messages.map((message) => ({ ...message, body: decryptMessage(message.body), replyPreview: decryptMessage(message.replyPreview), media: message.kind === "text" ? null : `/api/chat/${access.room.id}/media/${message.id}` })),
@@ -30629,6 +30635,7 @@ data: ${JSON.stringify(data)}
       if (typeof data !== "string") return fail(res, 400, "\u0627\u0644\u062C\u0632\u0621 \u0644\u0645 \u064A\u0648\u0635\u0644 \u0643\u0627\u0645\u0644\u064B\u0627.");
       const bytes = Buffer.from(data, "base64");
       if (bytes.length < 1 || bytes.length > MAX_PART_BYTES) return fail(res, 413, "\u062D\u062C\u0645 \u0627\u0644\u062C\u0632\u0621 \u0623\u0643\u0628\u0631 \u0645\u0646 \u0627\u0644\u0645\u0633\u0645\u0648\u062D.");
+      await access.db.update(uploadSessions).set({ createdAt: /* @__PURE__ */ new Date() }).where(eq(uploadSessions.id, session.id));
       await access.db.insert(mediaParts).values({ uploadId: session.id, idx: index2, bytes: encryptMessage(bytes.toString("base64")), size: bytes.length }).onDuplicateKeyUpdate({ set: { bytes: encryptMessage(bytes.toString("base64")), size: bytes.length } });
       res.json({ ok: true, index: index2 });
     } catch (error) {

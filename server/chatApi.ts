@@ -272,6 +272,18 @@ export function registerChatRoutes(app: Express) {
       }
       const hasMore = messages.length > 80;
       if (hasMore) messages = before > 0 ? messages.slice(1) : messages.slice(-80);
+      // While someone is uploading, everyone else sees who it is. A session that
+      // has not been touched for 45 seconds is treated as abandoned, so a phone
+      // that died mid-upload cannot lock the room for anybody.
+      const [activeUpload] = await access.db.select({ guestNumber: chatParticipants.guestNumber, createdAt: uploadSessions.createdAt })
+        .from(uploadSessions)
+        .innerJoin(chatParticipants, eq(chatParticipants.token, uploadSessions.token))
+        .where(and(
+          eq(uploadSessions.roomId, access.room.id),
+          isNull(uploadSessions.completedAt),
+          gt(uploadSessions.createdAt, new Date(Date.now() - 45_000)),
+        ))
+        .orderBy(desc(uploadSessions.createdAt)).limit(1);
       const [presence] = await access.db.select({
         online: sql<number>`count(*)`,
       }).from(chatParticipants).where(and(
@@ -288,6 +300,7 @@ export function registerChatRoutes(app: Express) {
           mediaBytesUsed: access.room.imageBytesTotal,
           mediaLimitBytes: MAX_ROOM_IMAGE_BYTES,
           maxFileBytes: MAX_FILE_BYTES,
+          uploading: activeUpload ? { guestNumber: activeUpload.guestNumber, at: activeUpload.createdAt } : null,
         },
         members: { online: Number(presence?.online ?? 0), total: access.room.guestCount },
         messages: messages.map(message => ({ ...message, body: decryptMessage(message.body), replyPreview: decryptMessage(message.replyPreview), media: message.kind === "text" ? null : `/api/chat/${access.room.id}/media/${message.id}` })),
@@ -591,6 +604,7 @@ export function registerChatRoutes(app: Express) {
       if (typeof data !== "string") return fail(res, 400, "الجزء لم يوصل كاملًا.");
       const bytes = Buffer.from(data, "base64");
       if (bytes.length < 1 || bytes.length > MAX_PART_BYTES) return fail(res, 413, "حجم الجزء أكبر من المسموح.");
+      await access.db.update(uploadSessions).set({ createdAt: new Date() }).where(eq(uploadSessions.id, session.id));
       await access.db.insert(mediaParts).values({ uploadId: session.id, idx: index, bytes: encryptMessage(bytes.toString("base64")), size: bytes.length })
         .onDuplicateKeyUpdate({ set: { bytes: encryptMessage(bytes.toString("base64")), size: bytes.length } });
       res.json({ ok: true, index });

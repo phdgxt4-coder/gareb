@@ -1,4 +1,4 @@
-name: Deploy to Netlify
+name: Deploy
 
 on:
   push:
@@ -16,7 +16,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Deploy the primary site
-        run: npx --yes netlify-cli@latest deploy --prod --dir dist/public --functions netlify/functions --site 96b3ee3b-3d1a-4e62-b654-0913e30c4c2a
+      # Vercel builds are rate limited per account, so the deploy target is a
+      # token that can be swapped to whichever account still has allowance.
+      - name: Deploy to Vercel
+        run: npx --yes vercel@latest deploy --prod --yes --token "$VERCEL_TOKEN"
         env:
-          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}

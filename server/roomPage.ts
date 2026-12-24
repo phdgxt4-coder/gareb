@@ -6,6 +6,7 @@ import { chatRooms } from "../drizzle/schema";
 import { getDb } from "./db";
 import { resolveRoomId } from "./chatApi";
 
+const PRIMARY_ORIGIN = "https://kosom-elmorshdeen-xcl.vercel.app";
 const ROOM_ID = /^[A-Za-z0-9_-]{1,48}$/;
 
 function escapeHtml(value: string): string {
@@ -73,20 +74,22 @@ export function registerRoomPage(app: Express, distPath: string) {
     } catch {
       // A preview must never break the page: fall back to the generic card.
     }
-    const origin = `${req.protocol}://${req.get("host") ?? ""}`;
+    // The address the app hands out, whatever host the request came in on: a
+    // preview fetched through an old domain must still point at the live one.
+    const origin = PRIMARY_ORIGIN;
     const meta = [
       `<meta property="og:type" content="website" />`,
       `<meta property="og:site_name" content="هحميك من المرشدين" />`,
       `<meta property="og:title" content="${escapeHtml(title)}" />`,
       `<meta property="og:description" content="${escapeHtml(description)}" />`,
       `<meta property="og:url" content="${escapeHtml(`${origin}/${canonical}`)}" />`,
-      `<meta property="og:image" content="${escapeHtml(`${origin}/og.png`)}" />`,
+      `<meta property="og:image" content="${escapeHtml(`${origin}/og.jpg`)}" />`,
       `<meta property="og:image:width" content="1200" />`,
       `<meta property="og:image:height" content="630" />`,
       `<meta name="twitter:card" content="summary_large_image" />`,
       `<meta name="twitter:title" content="${escapeHtml(title)}" />`,
       `<meta name="twitter:description" content="${escapeHtml(description)}" />`,
-      `<meta name="twitter:image" content="${escapeHtml(`${origin}/og.png`)}" />`,
+      `<meta name="twitter:image" content="${escapeHtml(`${origin}/og.jpg`)}" />`,
       `<meta name="description" content="${escapeHtml(description)}" />`,
       `<title>${escapeHtml(title)}</title>`,
     ].join("\n    ");
@@ -95,6 +98,8 @@ export function registerRoomPage(app: Express, distPath: string) {
     const html = loadTemplateOrFallback()
       .replace(/<title>[^<]*<\/title>/, "")
       .replace(/<meta name="description"[^>]*>/, "")
+      // The shell carries site-level preview tags; a room page supplies its own.
+      .replace(/\n?\s*<meta (?:property="og:|name="twitter:)[^>]*>/g, "")
       .replace("<!--OG-->", meta);
     res.set({ "Cache-Control": "no-store", "Content-Type": "text/html; charset=utf-8" }).send(html);
   }

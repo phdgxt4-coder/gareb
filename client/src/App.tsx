@@ -3,8 +3,12 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import Home from "./pages/Home";
 import Chat from "./pages/Chat";
 import NotFound from "./pages/NotFound";
+import Moved from "./pages/Moved";
+import { isOldHost } from "./lib/host";
 
 export default function App() {
+  // Old addresses never dead-end: they explain the move and carry the path across.
+  if (isOldHost()) return <ErrorBoundary><Moved /></ErrorBoundary>;
   return (
     <ErrorBoundary>
       <Switch>

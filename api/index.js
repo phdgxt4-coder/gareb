@@ -30838,6 +30838,7 @@ data: ${JSON.stringify(data)}
 // server/roomPage.ts
 var import_node_fs = __toESM(require("node:fs"), 1);
 var import_node_path = __toESM(require("node:path"), 1);
+var PRIMARY_ORIGIN = "https://kosom-elmorshdeen-xcl.vercel.app";
 var ROOM_ID = /^[A-Za-z0-9_-]{1,48}$/;
 function escapeHtml(value) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
@@ -30885,24 +30886,24 @@ function registerRoomPage(app, distPath) {
       }
     } catch {
     }
-    const origin = `${req.protocol}://${req.get("host") ?? ""}`;
+    const origin = PRIMARY_ORIGIN;
     const meta = [
       `<meta property="og:type" content="website" />`,
       `<meta property="og:site_name" content="\u0647\u062D\u0645\u064A\u0643 \u0645\u0646 \u0627\u0644\u0645\u0631\u0634\u062F\u064A\u0646" />`,
       `<meta property="og:title" content="${escapeHtml(title)}" />`,
       `<meta property="og:description" content="${escapeHtml(description)}" />`,
       `<meta property="og:url" content="${escapeHtml(`${origin}/${canonical}`)}" />`,
-      `<meta property="og:image" content="${escapeHtml(`${origin}/og.png`)}" />`,
+      `<meta property="og:image" content="${escapeHtml(`${origin}/og.jpg`)}" />`,
       `<meta property="og:image:width" content="1200" />`,
       `<meta property="og:image:height" content="630" />`,
       `<meta name="twitter:card" content="summary_large_image" />`,
       `<meta name="twitter:title" content="${escapeHtml(title)}" />`,
       `<meta name="twitter:description" content="${escapeHtml(description)}" />`,
-      `<meta name="twitter:image" content="${escapeHtml(`${origin}/og.png`)}" />`,
+      `<meta name="twitter:image" content="${escapeHtml(`${origin}/og.jpg`)}" />`,
       `<meta name="description" content="${escapeHtml(description)}" />`,
       `<title>${escapeHtml(title)}</title>`
     ].join("\n    ");
-    const html = loadTemplateOrFallback().replace(/<title>[^<]*<\/title>/, "").replace(/<meta name="description"[^>]*>/, "").replace("<!--OG-->", meta);
+    const html = loadTemplateOrFallback().replace(/<title>[^<]*<\/title>/, "").replace(/<meta name="description"[^>]*>/, "").replace(/\n?\s*<meta (?:property="og:|name="twitter:)[^>]*>/g, "").replace("<!--OG-->", meta);
     res.set({ "Cache-Control": "no-store", "Content-Type": "text/html; charset=utf-8" }).send(html);
   }
   app.get("/:roomNumber", (req, res, next) => {

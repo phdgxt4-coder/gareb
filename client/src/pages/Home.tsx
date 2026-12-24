@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { PRIMARY_ORIGIN, roomUrl } from "@/lib/host";
 import { ArrowLeft, Check, Copy, LockKeyhole, MessageCircle, ShieldCheck, UnlockKeyhole } from "lucide-react";
 
 export default function Home() {
@@ -20,7 +21,7 @@ export default function Home() {
       const response = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: locked ? password : undefined, retentionMinutes: minutes }) });
       const data = await response.json(); if (!response.ok) throw new Error(data.error || "تعذر إنشاء الغرفة.");
       sessionStorage.setItem(`ghareeb:${data.roomId}`, data.token);
-      setCreated(`${window.location.origin}/${data.roomNumber ?? data.roomId}`);
+      setCreated(roomUrl(String(data.roomNumber ?? data.roomId)));
     } catch (e) { setError(e instanceof Error ? e.message : "حصلت مشكلة، جرّب تاني."); }
     finally { setBusy(false); }
   }
@@ -49,7 +50,7 @@ export default function Home() {
         {error && <p className="new-error" role="alert">{error}</p>}
         <button className="new-submit" onClick={createRoom} disabled={busy || (locked && password.length < 4)}>{busy ? <><span className="new-spinner" /> بنجهّز غرفتك…</> : <>ولّد رابط سري <ArrowLeft size={21} /></>}</button>
         <div className="new-privacy"><ShieldCheck size={17} /> من غير حساب، ومن غير بيانات شخصية</div>
-      </> : <div className="new-created"><div className="new-created-check"><Check size={21} /></div><h1>رابطك جاهز</h1><p>ابعت الرابط للي عايزهم ينضموا.</p><div className="new-link" dir="ltr">{created}</div><button className="new-submit" onClick={copy}>{copied ? <>اتنسخ الرابط <Check size={18} /></> : <>انسخ الرابط <Copy size={17} /></>}</button><a href={created.replace(window.location.origin, "")} className="new-open">افتح الشات <ArrowLeft size={17} /></a><button className="new-again" onClick={() => { setCreated(null); setPassword(""); }}>إنشاء رابط تاني</button></div>}
+      </> : <div className="new-created"><div className="new-created-check"><Check size={21} /></div><h1>رابطك جاهز</h1><p>ابعت الرابط للي عايزهم ينضموا.</p><div className="new-link" dir="ltr">{created}</div><button className="new-submit" onClick={copy}>{copied ? <>اتنسخ الرابط <Check size={18} /></> : <>انسخ الرابط <Copy size={17} /></>}</button><a href={created.startsWith(PRIMARY_ORIGIN) ? created.slice(PRIMARY_ORIGIN.length) : created} className="new-open">افتح الشات <ArrowLeft size={17} /></a><button className="new-again" onClick={() => { setCreated(null); setPassword(""); }}>إنشاء رابط تاني</button></div>}
       <footer className="new-card-foot"><LockKeyhole size={15} /><span>{forever ? "لا حذف تلقائي · يمكنك حذف رسائلك يدويًا" : "الرسائل والصور تُحذف عند انتهاء المدة"}</span></footer>
     </section>
     <p className="new-footnote">رسائل نصية وصور فقط · أسماء مستعارة</p>

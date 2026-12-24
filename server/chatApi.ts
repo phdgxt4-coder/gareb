@@ -6,7 +6,7 @@ import { getDb } from "./db";
 import { decryptMessage, encryptMessage } from "./messageCrypto";
 import { LIMITS, clientIp, limit } from "./rateLimit";
 
-const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 const MAX_TEXT_CHARS = 4000;
 // Per-room ceilings: they bound how much one shared link can cost the database.
 const MAX_MESSAGES_PER_ROOM = 3000;

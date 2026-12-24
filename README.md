@@ -6,7 +6,7 @@ or no automatic deletion). The clock starts with the first message, then the roo
 its images are deleted and the link stops working. Participants are named غريب 1, غريب 2, …
 
 - React + Vite front end, Express REST API, MySQL + Drizzle ORM.
-- Text up to 4000 characters; JPEG/PNG/GIF/WebP images up to 4 MB, verified by sniffing the bytes.
+- Text up to 4000 characters; JPEG/PNG/GIF/WebP images up to 3 MB, verified by sniffing the bytes.
 - Text and image bytes are encrypted with AES-256-GCM before they reach the database.
 - Rooms are capped at 3000 messages and 40 MB of images; creation, joins, messages and edits are rate limited.
 

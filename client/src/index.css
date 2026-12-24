@@ -53,3 +53,6 @@
 .presence-line time{color:#6f7f74;font-variant-numeric:tabular-nums}
 .message-row.pending{opacity:.62}
 .message-row.failed .bubble{outline:1px solid rgba(226,156,148,.5)}
+.message-row.flash{animation:flashRow 1.4s ease-out}
+@keyframes flashRow{0%{background:rgba(181,239,207,.16)}100%{background:transparent}}
+button.reply-quote{text-align:right;cursor:pointer;font:inherit;width:100%}

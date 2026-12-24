@@ -8,9 +8,17 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger the Netlify build hook
-        run: |
-          if [ -z "${{ secrets.NETLIFY_BUILD_HOOK }}" ]; then
-            echo "NETLIFY_BUILD_HOOK secret is not set"; exit 1
-          fi
-          curl -sS -X POST "${{ secrets.NETLIFY_BUILD_HOOK }}" -o /dev/null -w "build hook: %{http_code}\n"
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Deploy the primary site
+        run: npx --yes netlify-cli@latest deploy --prod --dir dist/public --functions netlify/functions --site a31ee6e9-539a-43c7-b469-d3da34d7de2b
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}

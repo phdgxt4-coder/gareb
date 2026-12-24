@@ -1,0 +1,1 @@
+{"functions":[{"bundler":"none","buildData":{"runtimeAPIVersion":1},"mainFile":"/tmp/work/netlify/functions/api.js","name":"api","priority":10,"runtimeVersion":"nodejs22.x","path":"/tmp/work/.netlify/functions/api.zip","runtime":"js"}],"system":{"arch":"x64","platform":"linux"},"timestamp":1798143492019,"version":1}

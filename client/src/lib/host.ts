@@ -1,6 +1,6 @@
 // The one address the app hands out. Rooms live on the server, not on a
 // hostname, so switching domains never moves or breaks an existing room.
-export const PRIMARY_HOST = "kosom-elmorshdeen-xcl.vercel.app";
+export const PRIMARY_HOST = "kosom-elmorshdeen-xcl.netlify.app";
 export const PRIMARY_ORIGIN = `https://${PRIMARY_HOST}`;
 
 // Every address this app has been handed out on before. On these the app shows
@@ -10,6 +10,8 @@ const OLD_HOSTS = new Set([
   "www.ghareb.vercel.app",
   "gareb-app.vercel.app",
   "www.gareb-app.vercel.app",
+  "gareb-eta.vercel.app",
+  "kosom-elmorshdeen-xcl.vercel.app",
 ]);
 
 export function isOldHost(host: string = window.location.hostname): boolean {

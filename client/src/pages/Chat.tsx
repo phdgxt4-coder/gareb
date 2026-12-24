@@ -249,7 +249,10 @@ export default function Chat({ roomId }: { roomId: string }) {
     let source: EventSource | null = null;
     let poll: number | null = null;
     let retry: number | null = null;
-    const startPoll = () => { if (poll === null) poll = window.setInterval(() => { if (!document.hidden) void refresh(token, "recent").catch(() => {}); }, 2800); };
+    // Netlify's function runtime answers the stream in one piece instead of
+    // streaming it, so on that host the poll is the transport, and it runs fast.
+    const streamingSupported = !/(^|\.)netlify\.app$/.test(window.location.hostname);
+    const startPoll = () => { if (poll === null) poll = window.setInterval(() => { if (!document.hidden) void refresh(token, "recent").catch(() => {}); }, streamingSupported ? 2800 : 1200); };
     const stopPoll = () => { if (poll !== null) { window.clearInterval(poll); poll = null; } };
     const merge = (incoming: ChatMessage[]) => {
       if (!incoming.length) return;
@@ -263,6 +266,7 @@ export default function Chat({ roomId }: { roomId: string }) {
     };
     const connect = () => {
       if (closed) return;
+      if (!streamingSupported) { startPoll(); return; }
       try {
         source = new EventSource(`/api/chat/${roomId}/stream?token=${encodeURIComponent(token)}&after=${lastIdRef.current}`);
       } catch { startPoll(); return; }

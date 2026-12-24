@@ -30,3 +30,6 @@
   from = "/404"
   to = "/.netlify/functions/api"
   status = 200
+
+[functions."cleanup"]
+  # The daily sweep, run by Netlify instead of a cron host.

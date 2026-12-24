@@ -31597,7 +31597,7 @@ function registerOgRoute(app) {
 // server/roomPage.ts
 var import_node_fs = __toESM(require("node:fs"), 1);
 var import_node_path = __toESM(require("node:path"), 1);
-var PRIMARY_ORIGIN = "https://kosom-elmorshdeen-xcl.vercel.app";
+var PRIMARY_ORIGIN = "https://kosom-elmorshdeen-xcl.netlify.app";
 var ROOM_ID = /^[A-Za-z0-9_-]{1,48}$/;
 function escapeHtml(value) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");

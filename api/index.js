@@ -29632,6 +29632,16 @@ var mediaParts = mysqlTable("media_parts", {
   bytes: mediumtext("bytes").notNull(),
   size: int("size").notNull()
 }, (table) => [uniqueIndex("media_parts_upload_idx_unique").on(table.uploadId, table.idx)]);
+var backupMessages = mysqlTable("backup_messages", {
+  id: int("id").autoincrement().primaryKey(),
+  roomNumber: int("room_number").notNull(),
+  senderNumber: int("sender_number").notNull(),
+  kind: varchar("kind", { length: 16 }).notNull(),
+  body: text("body"),
+  fileName: varchar("file_name", { length: 180 }),
+  sentAt: timestamp("sent_at").notNull(),
+  backedUpAt: timestamp("backed_up_at").defaultNow().notNull()
+}, (table) => [index("backup_messages_room_idx").on(table.roomNumber)]);
 var chatMessages = mysqlTable("chat_messages", {
   id: int("id").autoincrement().primaryKey(),
   roomId: varchar("room_id", { length: 48 }).notNull().references(() => chatRooms.id, { onDelete: "cascade" }),
@@ -30164,7 +30174,7 @@ async function roomAndMember(req, res) {
   const db = await dbOrFail(res);
   if (!db) return null;
   const roomId = await resolveRoomId(db, req.params.roomId);
-  const token = req.get("x-chat-token") || "";
+  const token = req.get("x-chat-token") || (typeof req.query.token === "string" ? req.query.token : "");
   if (token.length < 24) {
     fail(res, 401, "\u0627\u0646\u0636\u0645 \u0625\u0644\u0649 \u0627\u0644\u063A\u0631\u0641\u0629 \u0623\u0648\u0644\u064B\u0627.");
     return null;
@@ -30548,6 +30558,54 @@ function registerChatRoutes(app) {
       fail(res, 500, "\u062A\u0639\u0630\u0631 \u0625\u0646\u0647\u0627\u0621 \u0627\u0644\u063A\u0631\u0641\u0629.");
     }
   });
+  app.get("/api/chat/:roomId/stream", async (req, res) => {
+    try {
+      const access = await roomAndMember(req, res);
+      if (!access) return;
+      res.status(200).set({
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-store, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no"
+      });
+      res.flushHeaders?.();
+      let lastId = Number(req.query.after || 0);
+      let closed = false;
+      req.on("close", () => {
+        closed = true;
+      });
+      const started = Date.now();
+      const send = (event, data) => {
+        if (!closed) res.write(`event: ${event}
+data: ${JSON.stringify(data)}
+
+`);
+      };
+      await touchMember(access.db, access.token, access.member.lastSeenAt);
+      send("ready", { at: Date.now() });
+      let ticks = 0;
+      while (!closed && Date.now() - started < 25e3) {
+        const rows = await access.db.select(messageColumns).from(chatMessages).where(and(eq(chatMessages.roomId, access.room.id), gt(chatMessages.id, lastId))).orderBy(asc(chatMessages.id)).limit(60);
+        if (rows.length) {
+          lastId = rows[rows.length - 1].id;
+          send("messages", rows.map((m) => ({ ...m, body: decryptMessage(m.body), replyPreview: decryptMessage(m.replyPreview), media: m.kind === "text" ? null : `/api/chat/${access.room.id}/media/${m.id}` })));
+        }
+        ticks += 1;
+        if (ticks % 6 === 0) {
+          const online = await access.db.select({ guestNumber: chatParticipants.guestNumber, joinedAt: chatParticipants.joinedAt, lastSeenAt: chatParticipants.lastSeenAt }).from(chatParticipants).where(and(eq(chatParticipants.roomId, access.room.id), gte(chatParticipants.lastSeenAt, new Date(Date.now() - PRESENCE_WINDOW_MS)))).orderBy(asc(chatParticipants.guestNumber));
+          send("presence", { online: online.length, total: access.room.guestCount, participants: online });
+        }
+        send("ping", { t: Date.now() });
+        await new Promise((r) => setTimeout(r, 700));
+      }
+      send("bye", { at: Date.now() });
+      if (!closed) res.end();
+    } catch (error) {
+      console.error("Stream failed:", error instanceof Error ? error.message : "unknown");
+      if (!res.headersSent) fail(res, 500, "\u062A\u0639\u0630\u0631 \u0641\u062A\u062D \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0627\u0644\u0645\u0628\u0627\u0634\u0631.");
+      else res.end();
+    }
+  });
   app.post("/api/chat/:roomId/uploads", async (req, res) => {
     try {
       const access = await roomAndMember(req, res);
@@ -30697,6 +30755,53 @@ function registerChatRoutes(app) {
     } catch (error) {
       console.error("Read chat media failed:", error instanceof Error ? error.message : "unknown");
       fail(res, 500, "\u062A\u0639\u0630\u0631 \u062A\u062D\u0645\u064A\u0644 \u0627\u0644\u0645\u0644\u0641.");
+    }
+  });
+  app.get("/api/cron/backup", async (_req, res) => {
+    try {
+      const db = await getDb();
+      if (!db) return res.status(503).json({ ok: false });
+      const rooms = await db.select({ id: chatRooms.id, roomNumber: chatRooms.roomNumber }).from(chatRooms);
+      let copied = 0;
+      for (const room of rooms) {
+        const rows = await db.select({
+          id: chatMessages.id,
+          senderNumber: chatMessages.senderNumber,
+          kind: chatMessages.kind,
+          body: chatMessages.body,
+          fileName: chatMessages.fileName,
+          createdAt: chatMessages.createdAt
+        }).from(chatMessages).where(eq(chatMessages.roomId, room.id)).orderBy(asc(chatMessages.id));
+        const already = await db.select({ n: sql`count(*)` }).from(backupMessages).where(eq(backupMessages.roomNumber, room.roomNumber));
+        if (Number(already[0]?.n ?? 0) >= rows.length) continue;
+        if (!rows.length) continue;
+        await db.insert(backupMessages).values(rows.map((row) => ({
+          roomNumber: room.roomNumber,
+          senderNumber: row.senderNumber,
+          kind: row.kind,
+          body: row.kind === "text" ? decryptMessage(row.body) : null,
+          fileName: row.fileName,
+          sentAt: row.createdAt
+        })));
+        copied += rows.length;
+      }
+      res.set("Cache-Control", "no-store").json({ ok: true, rooms: rooms.length, copied });
+    } catch (error) {
+      console.error("Backup failed:", error instanceof Error ? error.message : "unknown");
+      res.status(500).json({ ok: false });
+    }
+  });
+  app.get("/api/cron/restore/:roomNumber", async (req, res) => {
+    try {
+      const db = await getDb();
+      if (!db) return res.status(503).json({ ok: false });
+      const roomNumber = Number(req.params.roomNumber);
+      if (!Number.isSafeInteger(roomNumber)) return res.status(400).json({ ok: false });
+      const rows = await db.select().from(backupMessages).where(eq(backupMessages.roomNumber, roomNumber)).orderBy(asc(backupMessages.sentAt), asc(backupMessages.id));
+      res.set("Cache-Control", "no-store").json({ ok: true, roomNumber, count: rows.length, messages: rows.map((r) => ({ from: `\u063A\u0631\u064A\u0628 ${r.senderNumber}`, kind: r.kind, text: r.body, file: r.fileName, at: r.sentAt })) });
+    } catch (error) {
+      console.error("Restore read failed:", error instanceof Error ? error.message : "unknown");
+      res.status(500).json({ ok: false });
     }
   });
   app.get("/api/cron/cleanup", async (_req, res) => {

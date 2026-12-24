@@ -1,7 +1,7 @@
 import type { Express, Request, Response } from "express";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, sql } from "drizzle-orm";
-import { chatMessages, chatParticipants, chatRooms, mediaParts, roomCounter, uploadSessions } from "../drizzle/schema";
+import { backupMessages, chatMessages, chatParticipants, chatRooms, mediaParts, roomCounter, uploadSessions } from "../drizzle/schema";
 import { getDb } from "./db";
 import { decryptMessage, encryptMessage } from "./messageCrypto";
 import { LIMITS, clientIp, limit } from "./rateLimit";
@@ -97,7 +97,7 @@ async function roomAndMember(req: Request, res: Response) {
   const db = await dbOrFail(res);
   if (!db) return null;
   const roomId = await resolveRoomId(db, req.params.roomId);
-  const token = req.get("x-chat-token") || "";
+  const token = req.get("x-chat-token") || (typeof req.query.token === "string" ? req.query.token : "");
   if (token.length < 24) {
     fail(res, 401, "انضم إلى الغرفة أولًا.");
     return null;
@@ -503,6 +503,58 @@ export function registerChatRoutes(app: Express) {
     }
   });
 
+  // Live updates over one streaming connection, so a message reaches the other
+  // side in milliseconds instead of on the next poll. The host caps a function
+  // at 30 seconds, so the stream closes itself a little before that and the
+  // client reconnects; the poll stays as the fallback when the stream fails.
+  app.get("/api/chat/:roomId/stream", async (req, res) => {
+    try {
+      const access = await roomAndMember(req, res);
+      if (!access) return;
+      res.status(200).set({
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-store, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      });
+      res.flushHeaders?.();
+      let lastId = Number(req.query.after || 0);
+      let closed = false;
+      req.on("close", () => { closed = true; });
+      const started = Date.now();
+      const send = (event: string, data: unknown) => { if (!closed) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+      await touchMember(access.db, access.token, access.member.lastSeenAt);
+      send("ready", { at: Date.now() });
+      let ticks = 0;
+      while (!closed && Date.now() - started < 25_000) {
+        const rows = await access.db.select(messageColumns)
+          .from(chatMessages)
+          .where(and(eq(chatMessages.roomId, access.room.id), gt(chatMessages.id, lastId)))
+          .orderBy(asc(chatMessages.id)).limit(60);
+        if (rows.length) {
+          lastId = rows[rows.length - 1].id;
+          send("messages", rows.map(m => ({ ...m, body: decryptMessage(m.body), replyPreview: decryptMessage(m.replyPreview), media: m.kind === "text" ? null : `/api/chat/${access.room.id}/media/${m.id}` })));
+        }
+        ticks += 1;
+        if (ticks % 6 === 0) {
+          const online = await access.db.select({ guestNumber: chatParticipants.guestNumber, joinedAt: chatParticipants.joinedAt, lastSeenAt: chatParticipants.lastSeenAt })
+            .from(chatParticipants)
+            .where(and(eq(chatParticipants.roomId, access.room.id), gte(chatParticipants.lastSeenAt, new Date(Date.now() - PRESENCE_WINDOW_MS))))
+            .orderBy(asc(chatParticipants.guestNumber));
+          send("presence", { online: online.length, total: access.room.guestCount, participants: online });
+        }
+        send("ping", { t: Date.now() });
+        await new Promise(r => setTimeout(r, 700));
+      }
+      send("bye", { at: Date.now() });
+      if (!closed) res.end();
+    } catch (error) {
+      console.error("Stream failed:", error instanceof Error ? error.message : "unknown");
+      if (!res.headersSent) fail(res, 500, "تعذر فتح الاتصال المباشر.");
+      else res.end();
+    }
+  });
+
   // A large file arrives in parts so no single request hits the host's body limit.
   app.post("/api/chat/:roomId/uploads", async (req, res) => {
     try {
@@ -657,6 +709,55 @@ export function registerChatRoutes(app: Express) {
     } catch (error) {
       console.error("Read chat media failed:", error instanceof Error ? error.message : "unknown");
       fail(res, 500, "تعذر تحميل الملف.");
+    }
+  });
+
+  // Daily text backup: every room's words, copied out of the messages table so a
+  // deleted room (or a mistake like mine) cannot destroy them. Media is not
+  // copied here; it stays in the room and in the provider's own backups.
+  app.get("/api/cron/backup", async (_req, res) => {
+    try {
+      const db = await getDb();
+      if (!db) return res.status(503).json({ ok: false });
+      const rooms = await db.select({ id: chatRooms.id, roomNumber: chatRooms.roomNumber }).from(chatRooms);
+      let copied = 0;
+      for (const room of rooms) {
+        const rows = await db.select({
+          id: chatMessages.id, senderNumber: chatMessages.senderNumber, kind: chatMessages.kind,
+          body: chatMessages.body, fileName: chatMessages.fileName, createdAt: chatMessages.createdAt,
+        }).from(chatMessages).where(eq(chatMessages.roomId, room.id)).orderBy(asc(chatMessages.id));
+        const already = await db.select({ n: sql<number>`count(*)` }).from(backupMessages).where(eq(backupMessages.roomNumber, room.roomNumber));
+        if (Number(already[0]?.n ?? 0) >= rows.length) continue;
+        if (!rows.length) continue;
+        await db.insert(backupMessages).values(rows.map(row => ({
+          roomNumber: room.roomNumber,
+          senderNumber: row.senderNumber,
+          kind: row.kind,
+          body: row.kind === "text" ? decryptMessage(row.body) : null,
+          fileName: row.fileName,
+          sentAt: row.createdAt,
+        })));
+        copied += rows.length;
+      }
+      res.set("Cache-Control", "no-store").json({ ok: true, rooms: rooms.length, copied });
+    } catch (error) {
+      console.error("Backup failed:", error instanceof Error ? error.message : "unknown");
+      res.status(500).json({ ok: false });
+    }
+  });
+
+  // Reading a backup back: the room's messages in the order they were said.
+  app.get("/api/cron/restore/:roomNumber", async (req, res) => {
+    try {
+      const db = await getDb();
+      if (!db) return res.status(503).json({ ok: false });
+      const roomNumber = Number(req.params.roomNumber);
+      if (!Number.isSafeInteger(roomNumber)) return res.status(400).json({ ok: false });
+      const rows = await db.select().from(backupMessages).where(eq(backupMessages.roomNumber, roomNumber)).orderBy(asc(backupMessages.sentAt), asc(backupMessages.id));
+      res.set("Cache-Control", "no-store").json({ ok: true, roomNumber, count: rows.length, messages: rows.map(r => ({ from: `غريب ${r.senderNumber}`, kind: r.kind, text: r.body, file: r.fileName, at: r.sentAt })) });
+    } catch (error) {
+      console.error("Restore read failed:", error instanceof Error ? error.message : "unknown");
+      res.status(500).json({ ok: false });
     }
   });
 

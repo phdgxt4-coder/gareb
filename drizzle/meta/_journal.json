@@ -43,6 +43,13 @@
       "when": 1798138209682,
       "tag": "0005_fearless_frightful_four",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "5",
+      "when": 1798140674248,
+      "tag": "0006_green_rictor",
+      "breakpoints": true
     }
   ]
 }

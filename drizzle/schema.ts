@@ -66,6 +66,19 @@ export const mediaParts = mysqlTable("media_parts", {
   size: int("size").notNull(),
 }, table => [uniqueIndex("media_parts_upload_idx_unique").on(table.uploadId, table.idx)]);
 
+// A text-only copy of every message, kept outside the rooms table so deleting a
+// room cannot destroy the words. Written by the daily backup job and restorable.
+export const backupMessages = mysqlTable("backup_messages", {
+  id: int("id").autoincrement().primaryKey(),
+  roomNumber: int("room_number").notNull(),
+  senderNumber: int("sender_number").notNull(),
+  kind: varchar("kind", { length: 16 }).notNull(),
+  body: text("body"),
+  fileName: varchar("file_name", { length: 180 }),
+  sentAt: timestamp("sent_at").notNull(),
+  backedUpAt: timestamp("backed_up_at").defaultNow().notNull(),
+}, table => [index("backup_messages_room_idx").on(table.roomNumber)]);
+
 export const chatMessages = mysqlTable("chat_messages", {
   id: int("id").autoincrement().primaryKey(),
   roomId: varchar("room_id", { length: 48 }).notNull().references(() => chatRooms.id, { onDelete: "cascade" }),

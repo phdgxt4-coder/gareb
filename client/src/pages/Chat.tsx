@@ -50,14 +50,60 @@ function useMediaBlob(roomId: string, messageId: number, token: string, total: n
   return { state, failed, progress };
 }
 
-function MediaMessage({ message, roomId, token }: { message: ChatMessage; roomId: string; token: string }) {
+
+// Full-screen viewer: pinch or double-tap to zoom, drag to pan, and the phone's
+// back gesture closes it because opening pushes a history entry.
+function Lightbox({ src, type, name, onClose }: { src: string; type: string; name: string; onClose: () => void }) {
+  const [scale, setScale] = useState(1);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const gesture = useRef<{ dist: number; scale: number; x: number; y: number; ox: number; oy: number } | null>(null);
+  const lastTap = useRef(0);
+  const clamp = (value: number) => Math.min(4, Math.max(1, value));
+  const onTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length === 2) {
+      const [a, b] = [e.touches[0], e.touches[1]];
+      gesture.current = { dist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), scale, x: 0, y: 0, ox: offset.x, oy: offset.y };
+    } else if (e.touches.length === 1) {
+      gesture.current = { dist: 0, scale, x: e.touches[0].clientX, y: e.touches[0].clientY, ox: offset.x, oy: offset.y };
+    }
+  };
+  const onTouchMove = (e: React.TouchEvent) => {
+    const g = gesture.current;
+    if (!g) return;
+    if (e.touches.length === 2) {
+      const [a, b] = [e.touches[0], e.touches[1]];
+      const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      setScale(clamp(g.scale * (dist / (g.dist || dist))));
+    } else if (e.touches.length === 1 && scale > 1) {
+      setOffset({ x: g.ox + (e.touches[0].clientX - g.x), y: g.oy + (e.touches[0].clientY - g.y) });
+    }
+  };
+  const onTouchEnd = () => {
+    const now = Date.now();
+    if (now - lastTap.current < 280) setScale(prev => (prev > 1 ? 1 : 2.2));
+    lastTap.current = now;
+    if (scale <= 1) setOffset({ x: 0, y: 0 });
+    gesture.current = null;
+  };
+  return (
+    <div className="lightbox" role="dialog" aria-modal="true" onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}>
+      <button className="lightbox-close" onClick={onClose} aria-label="إغلاق"><X size={22} /></button>
+      {type.startsWith("video/")
+        ? <video className="lightbox-media" src={src} controls autoPlay playsInline />
+        : <img className="lightbox-media" src={src} alt={name} draggable={false} style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }} />}
+      {scale > 1 && <button className="lightbox-reset" onClick={() => { setScale(1); setOffset({ x: 0, y: 0 }); }}>تكبير عادي</button>}
+    </div>
+  );
+}
+
+function MediaMessage({ message, roomId, token, onOpen }: { message: ChatMessage; roomId: string; token: string; onOpen: (media: { src: string; type: string; name: string }) => void }) {
   const { state, failed, progress } = useMediaBlob(roomId, message.id, token, message.imageByteSize ?? 0);
   const mime = message.imageMime || "";
   const name = message.fileName || "ملف";
   if (failed) return <div className="image-loading">تعذر تحميل الملف.</div>;
   if (!state) return <div className="image-loading">{mime.startsWith("image/") ? "جاري تحميل الصورة…" : `جاري تحميل الملف… ${progress ? progress + "%" : ""}`}</div>;
-  if (mime.startsWith("image/")) return <img className="chat-image" src={state.url} alt="صورة مرسلة في الدردشة" draggable={false} />;
-  if (mime.startsWith("video/")) return <video className="chat-video" src={state.url} controls playsInline preload="metadata" controlsList="nodownload" onContextMenu={e => e.preventDefault()} />;
+  if (mime.startsWith("image/")) return <img className="chat-image" src={state.url} alt="صورة مرسلة في الدردشة" draggable={false} onClick={() => onOpen({ src: state.url, type: mime, name })} />;
+  if (mime.startsWith("video/")) return <video className="chat-video" src={state.url} controls playsInline preload="metadata" onClick={() => onOpen({ src: state.url, type: mime, name })} />;
   if (mime.startsWith("audio/")) return <div className="chat-audio"><span>{name}</span><audio src={state.url} controls preload="metadata" controlsList="nodownload" onContextMenu={e => e.preventDefault()} /></div>;
   const save = () => { const a = document.createElement("a"); a.href = state.url; a.download = name; a.click(); };
   return (
@@ -100,6 +146,8 @@ export default function Chat({ roomId }: { roomId: string }) {
   const [copied, setCopied] = useState(false);
   const [sending, setSending] = useState("");
   const [queued, setQueued] = useState<File[]>([]);
+  const [viewer, setViewer] = useState<{ src: string; type: string; name: string } | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const initialLoadedRef = useRef(false);
@@ -148,6 +196,37 @@ export default function Chat({ roomId }: { roomId: string }) {
   }, [token, ended, refresh, loadMembers]);
   useEffect(() => { const exp = room?.expiresAt ? new Date(room.expiresAt).getTime() : 0; if (!room) return; if (!room.retentionMinutes) { setRemaining("بدون حذف تلقائي"); return; } if (!exp) { setRemaining("يبدأ مع أول رسالة"); return; } const tick = () => { const n = exp-Date.now(); if(n<=0){setEnded(true);setRemaining("انتهت");return;} const h=Math.floor(n/3600000),m=Math.floor(n%3600000/60000),s=Math.floor(n%60000/1000);setRemaining(`${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}`); }; tick(); const t=window.setInterval(tick,1000); return()=>window.clearInterval(t); }, [room]);
   const previousLastId = useRef(0);
+  // Opening the viewer pushes a history entry so the phone's back gesture closes it.
+  const openViewer = useCallback((media: { src: string; type: string; name: string }) => {
+    setViewer(media);
+    window.history.pushState({ viewer: true }, "");
+  }, []);
+  useEffect(() => {
+    const onPop = () => setViewer(null);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  const closeViewer = useCallback(() => {
+    if (window.history.state?.viewer) window.history.back();
+    else setViewer(null);
+  }, []);
+  // The keyboard changes the visible height on a phone; keep the composer above it.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const apply = () => document.documentElement.style.setProperty("--app-height", `${vv.height}px`);
+    apply();
+    vv.addEventListener("resize", apply);
+    vv.addEventListener("scroll", apply);
+    return () => { vv.removeEventListener("resize", apply); vv.removeEventListener("scroll", apply); };
+  }, []);
+  // The input grows with the text, up to the CSS max-height.
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+  }, [draft]);
   useEffect(() => { if (lastId > previousLastId.current) { const el=scrollRef.current; if(el) el.scrollTo({top:el.scrollHeight,behavior:"smooth"}); } previousLastId.current = lastId; }, [lastId]);
 
   async function joinWithPassword(value: string) { setBusy(true);setError("");try{const r=await fetch(`/api/chat/${roomId}/join`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:value})});const d=await r.json();if(!r.ok){if(r.status===410||r.status===404)setEnded(true);throw new Error(d.error||"تعذر الدخول.");}sessionStorage.setItem(`ghareeb:${roomId}`,d.token);setToken(d.token);}catch(x){setError(friendlyError(x,"حصلت مشكلة."));}finally{setBusy(false);} }
@@ -168,12 +247,13 @@ export default function Chat({ roomId }: { roomId: string }) {
   if(!token)return <main className="join-page" dir="rtl"><a className="join-brand" href="/">غريب</a>{passwordRequired===null||busy?<div className="join-card"><div className="join-icon"><LockKeyhole size={23}/></div><span className="eyebrow">نتحقق من الرابط</span><h1>{error?"تعذر فتح الغرفة":"لحظة واحدة…"}</h1>{error&&<p className="form-error" role="alert">{error}</p>}</div>:<form className="join-card" onSubmit={join}><div className="join-icon"><LockKeyhole size={23}/></div><span className="eyebrow">وصل لك رابط دعوة</span><h1>ادخل المساحة</h1><p>الغرفة محمية بكلمة مرور. اكتبها للمتابعة.</p><label className="password-wrap join-password"><LockKeyhole size={15}/><input value={password} onChange={e=>setPassword(e.target.value)} type="password" placeholder="كلمة المرور" autoComplete="current-password" required/></label>{error&&<p className="form-error" role="alert">{error}</p>}<button className="primary-button" disabled={busy}>{busy?"بندخّلك…":<>ادخل الشات <ArrowRight size={17}/></>}</button></form>}</main>;
 
   return <main className="chat-shell chat-v2" dir="rtl">
+    {viewer && <Lightbox src={viewer.src} type={viewer.type} name={viewer.name} onClose={closeViewer} />}
     <header className="chat-header"><a className="chat-brand" href="/">غريب</a><div className="room-title"><span className="live-indicator"/><div><b>غرفة سرية</b><small>أنت غريب {room?.guestNumber||"…"}</small></div></div><button className="members-button" onClick={()=>setMembersOpen(!membersOpen)}><Users size={16}/><span>{presence.online || 1}</span><span>متصل</span></button><button className="share-button" onClick={share}>{copied?<Check size={15}/>:<span>نسخ الرابط</span>}</button></header>
     {membersOpen&&<aside className="members-panel"><div className="members-head"><b>الموجودين دلوقتي</b><button onClick={()=>setMembersOpen(false)}><X size={17}/></button></div><div className="member-total">{presence.online} متصل · {presence.total} دخلوا الغرفة من الأول</div>{members.map(m=><div className="member-row" key={m.guestNumber}><span className="member-avatar">غ</span><b>غريب {m.guestNumber}</b><small>متصل</small></div>)}{room?.isCreator&&<button className="end-room-button" onClick={()=>void endRoom()} disabled={busy}>إنهاء الغرفة ومسح كل حاجة</button>}</aside>}
     <div className="room-meta"><div className="meta-pill"><Clock3 size={14}/><span>{remaining}</span></div><span className="meta-separator"/><span className="meta-note">{room?.retentionMinutes?"تنتهي الرسائل حسب المدة المختارة":"الاحتفاظ بدون حذف تلقائي"}</span><span className="meta-lock"><LockKeyhole size={13}/> خاص</span></div>
     <section className="message-area" ref={scrollRef} aria-live="polite">{offline&&<div className="offline-banner">الاتصال اتقطع… بنحاول نرجع تاني.</div>}{hasOlder&&<button className="older-button" onClick={loadOlder}>تحميل رسائل أقدم</button>}<div className="day-divider"><span>بداية الحكاية</span></div><div className="system-note"><ShieldCheck size={15}/><p>أهلًا يا <b>غريب {room?.guestNumber||"…"}</b>. نصوص وملفات، والأعضاء ظاهرين لكل المشاركين.</p></div>
-    {messages.map(m=><article className={`message-row ${m.senderNumber===room?.guestNumber?"mine":""}`} key={m.id}><div className="message-avatar">غ</div><div className="message-content"><div className="message-byline"><b>غريب {m.senderNumber}</b><time>{new Date(m.createdAt).toLocaleTimeString("ar-EG",{hour:"2-digit",minute:"2-digit"})}{m.editedAt?" · عُدّلت":""}</time></div><div className={`bubble ${m.kind==="image"?"image-bubble":""}`}>{m.replyPreview&&<div className="reply-quote"><b>رد على غريب {m.replyToNumber}</b><span>{m.replyPreview}</span></div>}{m.kind==="text"?<p>{m.body}</p>:<MediaMessage message={m} roomId={roomId} token={token}/>}</div><div className="message-actions"><button title="رد" onClick={()=>{setReplyTarget(m);setEditingId(null);}}><Reply size={14}/></button>{m.senderNumber===room?.guestNumber&&m.kind==="text"&&<button title="تعديل" onClick={()=>{setEditingId(m.id);setDraft(m.body||"");setReplyTarget(null);}}><Pencil size={13}/></button>}{m.senderNumber===room?.guestNumber&&<button title="حذف" onClick={()=>void deleteMessage(m.id)}><Trash2 size={13}/></button>}</div></div></article>)}
+    {messages.map(m=><article className={`message-row ${m.senderNumber===room?.guestNumber?"mine":""}`} key={m.id}><div className="message-avatar">غ</div><div className="message-content"><div className="message-byline"><b>غريب {m.senderNumber}</b><time>{new Date(m.createdAt).toLocaleTimeString("ar-EG",{hour:"2-digit",minute:"2-digit"})}{m.editedAt?" · عُدّلت":""}</time></div><div className={`bubble ${m.kind==="image"?"image-bubble":""}`}>{m.replyPreview&&<div className="reply-quote"><b>رد على غريب {m.replyToNumber}</b><span>{m.replyPreview}</span></div>}{m.kind==="text"?<p>{m.body}</p>:<MediaMessage message={m} roomId={roomId} token={token} onOpen={openViewer}/>}</div><div className="message-actions"><button title="رد" onClick={()=>{setReplyTarget(m);setEditingId(null);}}><Reply size={14}/></button>{m.senderNumber===room?.guestNumber&&m.kind==="text"&&<button title="تعديل" onClick={()=>{setEditingId(m.id);setDraft(m.body||"");setReplyTarget(null);}}><Pencil size={13}/></button>}{m.senderNumber===room?.guestNumber&&<button title="حذف" onClick={()=>void deleteMessage(m.id)}><Trash2 size={13}/></button>}</div></div></article>)}
     {messages.length===0&&<div className="empty-chat"><div className="empty-bubble"><MessageCircle size={21}/></div><b>مستنيين أول كلمة</b><span>العد يبدأ مع أول رسالة.</span></div>}</section>
-    <div className="chat-bottom"><div className="privacy-reminder"><ShieldCheck size={14}/><span>نصوص وملفات · {members.length} مشارك</span></div>{error&&<div className="chat-flash" role="status">{error}<button onClick={()=>setError("")}><X size={14}/></button></div>}{(replyTarget||editingId!==null)&&<div className="compose-context"><span>{editingId!==null?"تعديل رسالتك":<>رد على غريب {replyTarget?.senderNumber}: {replyTarget?.kind==="image"?"صورة":replyTarget?.kind==="file"?"ملف":replyTarget?.body}</>}</span><button onClick={()=>{setReplyTarget(null);setEditingId(null);setDraft("");}}><X size={15}/></button></div>}{queued.length>0&&<div className="queued-files"><div><b>{queued.length} ملف</b><small>{formatSize(queued.reduce((sum,f)=>sum+f.size,0))} · أنواع مختلفة مسموحة</small></div><button type="button" onClick={()=>void sendFiles()} disabled={busy}>{busy?`بيبعت ${sending||"…"}`:"إرسال"}</button><button type="button" className="queued-cancel" onClick={()=>setQueued([])} aria-label="إلغاء"><X size={14}/></button></div>}<form className="composer" onSubmit={submitText}><input ref={fileRef} className="file-input" type="file" multiple onChange={e=>queueFiles(e.target.files)}/><button className="attach-button" type="button" onClick={()=>fileRef.current?.click()} disabled={busy} aria-label="إرسال صورة"><ImagePlus size={20}/></button><textarea value={draft} onChange={e=>setDraft(e.target.value.slice(0,4000))} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();e.currentTarget.form?.requestSubmit();}}} placeholder={editingId!==null?"عدّل رسالتك…":"اكتب رسالتك هنا…"} rows={1} maxLength={4000}/><button className="send-button" type="submit" disabled={busy||!draft.trim()} aria-label={editingId!==null?"حفظ التعديل":"إرسال الرسالة"}>{editingId!==null?<Check size={17}/>:<Send size={18}/>}</button></form><div className="composer-foot"><span>{sending ? `بيبعت ${sending}…` : ""}</span><span>كل ملف حتى 250 م.ب · 20 ملف في المرة · الغرفة حتى 1 غيغا · {presence.total>0?`${presence.total} دخلوا`:""}</span><span>لقطات الشاشة لا يمكن منعها على جهازك</span></div></div>
+    <div className="chat-bottom"><div className="privacy-reminder"><ShieldCheck size={14}/><span>نصوص وملفات · {members.length} مشارك</span></div>{error&&<div className="chat-flash" role="status">{error}<button onClick={()=>setError("")}><X size={14}/></button></div>}{(replyTarget||editingId!==null)&&<div className="compose-context"><span>{editingId!==null?"تعديل رسالتك":<>رد على غريب {replyTarget?.senderNumber}: {replyTarget?.kind==="image"?"صورة":replyTarget?.kind==="file"?"ملف":replyTarget?.body}</>}</span><button onClick={()=>{setReplyTarget(null);setEditingId(null);setDraft("");}}><X size={15}/></button></div>}{queued.length>0&&<div className="queued-files"><div><b>{queued.length} ملف</b><small>{formatSize(queued.reduce((sum,f)=>sum+f.size,0))} · أنواع مختلفة مسموحة</small></div><button type="button" onClick={()=>void sendFiles()} disabled={busy}>{busy?`بيبعت ${sending||"…"}`:"إرسال"}</button><button type="button" className="queued-cancel" onClick={()=>setQueued([])} aria-label="إلغاء"><X size={14}/></button></div>}<form className="composer" onSubmit={submitText}><input ref={fileRef} className="file-input" type="file" multiple onChange={e=>queueFiles(e.target.files)}/><button className="attach-button" type="button" onClick={()=>fileRef.current?.click()} disabled={busy} aria-label="إرسال صورة"><ImagePlus size={20}/></button><textarea ref={composerRef} value={draft} onChange={e=>setDraft(e.target.value.slice(0,4000))} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();e.currentTarget.form?.requestSubmit();}}} placeholder={editingId!==null?"عدّل رسالتك…":"اكتب رسالتك هنا…"} rows={1} maxLength={4000}/><button className="send-button" type="submit" disabled={busy||!draft.trim()} aria-label={editingId!==null?"حفظ التعديل":"إرسال الرسالة"}>{editingId!==null?<Check size={17}/>:<Send size={18}/>}</button></form><div className="composer-foot"><span>{sending ? `بيبعت ${sending}…` : ""}</span><span>كل ملف حتى 250 م.ب · 20 ملف في المرة · الغرفة حتى 1 غيغا · {presence.total>0?`${presence.total} دخلوا`:""}</span><span>لقطات الشاشة لا يمكن منعها على جهازك</span></div></div>
   </main>;
 }

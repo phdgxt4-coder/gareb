@@ -56,3 +56,20 @@
 .message-row.flash{animation:flashRow 1.4s ease-out}
 @keyframes flashRow{0%{background:rgba(181,239,207,.16)}100%{background:transparent}}
 button.reply-quote{text-align:right;cursor:pointer;font:inherit;width:100%}
+
+/* A room wears its own colour. The identity comes from the room number, the
+   same one the preview picture is drawn from, so the room and its picture match. */
+html[data-room-theme="on"]{--mint:var(--room-accent);--mint-strong:var(--room-accent);--bg:var(--room-bg);--panel:var(--room-panel);--line:var(--room-line)}
+html[data-room-theme="on"] body{background:var(--room-bg);color:var(--room-text)}
+html[data-room-theme="on"] .chat-shell{background:linear-gradient(180deg,var(--room-panel),var(--room-bg))}
+html[data-room-theme="on"] .chat-header{background:color-mix(in srgb,var(--room-panel) 90%,transparent);border-bottom-color:var(--room-line)}
+html[data-room-theme="on"] .chat-bottom{background:var(--room-panel);border-top-color:var(--room-line)}
+html[data-room-theme="on"] .join-page,html[data-room-theme="on"] .room-ended{background:radial-gradient(ellipse at 50% 38%,var(--room-glow),transparent 42%),var(--room-bg)}
+html[data-room-theme="on"] .join-page:before,html[data-room-theme="on"] .room-ended:before{content:"";position:absolute;inset:0;pointer-events:none;opacity:.5;background-image:var(--room-backdrop);background-size:var(--room-backdrop-size)}
+html[data-room-theme="on"] .join-card,html[data-room-theme="on"] .ended-card{background:linear-gradient(150deg,var(--room-panel),var(--room-bg));border-color:var(--room-line);position:relative}
+html[data-room-theme="on"] .send-button{background:var(--room-accent);color:#0c1a12}
+html[data-room-theme="on"] .composer{border-color:var(--room-line);background:color-mix(in srgb,var(--room-panel) 70%,black)}
+html[data-room-theme="on"] .message-row.mine .bubble{background:color-mix(in srgb,var(--room-accent) 16%,var(--room-panel));border-color:var(--room-line)}
+html[data-room-theme="on"] .bubble{background:color-mix(in srgb,var(--room-panel) 80%,black)}
+html[data-room-theme="on"] .brand-mark{border-color:var(--room-line);color:var(--room-accent)}
+html[data-room-theme="on"] .room-title small,html[data-room-theme="on"] .meta-note{color:var(--room-muted)}

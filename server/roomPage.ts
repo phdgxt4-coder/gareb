@@ -37,6 +37,15 @@ export function registerRoomPage(app: Express, distPath: string) {
     if (template === null) template = fs.readFileSync(indexPath, "utf8");
     return template;
   };
+  // On a serverless host the shell is bundled beside the function; if it is ever
+  // missing the preview still has to answer instead of hanging the request.
+  const loadTemplateOrFallback = () => {
+    try {
+      return loadTemplate();
+    } catch {
+      return '<!doctype html><html lang="ar" dir="rtl"><head><!--OG--></head><body></body></html>';
+    }
+  };
 
   async function sendRoomPage(req: Request, res: Response, param: string) {
     let title = "غريب — دردشة مؤقتة";
@@ -83,7 +92,7 @@ export function registerRoomPage(app: Express, distPath: string) {
     ].join("\n    ");
     // The template carries a default title and description for every other page;
     // a room page replaces them so a link preview never shows two of each.
-    const html = loadTemplate()
+    const html = loadTemplateOrFallback()
       .replace(/<title>[^<]*<\/title>/, "")
       .replace(/<meta name="description"[^>]*>/, "")
       .replace("<!--OG-->", meta);
@@ -94,7 +103,7 @@ export function registerRoomPage(app: Express, distPath: string) {
   app.get("/:roomNumber", (req, res, next) => {
     if (!/^\d{1,12}$/.test(req.params.roomNumber)) return next();
     if (!req.accepts("html")) return next();
-    void sendRoomPage(req, res, req.params.roomNumber);
+    void sendRoomPage(req, res, req.params.roomNumber).catch(next);
   });
 
   // Anything shared earlier keeps working: /c/12 and /c/12-a7f redirect to /12.
@@ -112,6 +121,6 @@ export function registerRoomPage(app: Express, distPath: string) {
     } catch {
       // Fall through and render the page for the id as given.
     }
-    void sendRoomPage(req, res, roomId);
+    void sendRoomPage(req, res, roomId).catch(next);
   });
 }

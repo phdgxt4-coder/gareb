@@ -30491,6 +30491,13 @@ function registerRoomPage(app, distPath) {
     if (template === null) template = import_node_fs.default.readFileSync(indexPath, "utf8");
     return template;
   };
+  const loadTemplateOrFallback = () => {
+    try {
+      return loadTemplate();
+    } catch {
+      return '<!doctype html><html lang="ar" dir="rtl"><head><!--OG--></head><body></body></html>';
+    }
+  };
   async function sendRoomPage(req, res, param) {
     let title = "\u063A\u0631\u064A\u0628 \u2014 \u062F\u0631\u062F\u0634\u0629 \u0645\u0624\u0642\u062A\u0629";
     let description = "\u063A\u0631\u0641\u0629 \u062F\u0631\u062F\u0634\u0629 \u0628\u0631\u0627\u0628\u0637 \u0648\u0627\u062D\u062F\u060C \u0628\u062F\u0648\u0646 \u062D\u0633\u0627\u0628. \u0627\u0644\u0631\u0633\u0627\u0626\u0644 \u0648\u0627\u0644\u0635\u0648\u0631 \u062A\u062E\u062A\u0641\u064A \u0628\u0639\u062F \u0627\u0644\u0645\u062F\u0629 \u0627\u0644\u0644\u064A \u0627\u062E\u062A\u0627\u0631\u0647\u0627 \u0635\u0627\u062D\u0628 \u0627\u0644\u063A\u0631\u0641\u0629.";
@@ -30531,13 +30538,13 @@ function registerRoomPage(app, distPath) {
       `<meta name="description" content="${escapeHtml(description)}" />`,
       `<title>${escapeHtml(title)}</title>`
     ].join("\n    ");
-    const html = loadTemplate().replace(/<title>[^<]*<\/title>/, "").replace(/<meta name="description"[^>]*>/, "").replace("<!--OG-->", meta);
+    const html = loadTemplateOrFallback().replace(/<title>[^<]*<\/title>/, "").replace(/<meta name="description"[^>]*>/, "").replace("<!--OG-->", meta);
     res.set({ "Cache-Control": "no-store", "Content-Type": "text/html; charset=utf-8" }).send(html);
   }
   app.get("/:roomNumber", (req, res, next) => {
     if (!/^\d{1,12}$/.test(req.params.roomNumber)) return next();
     if (!req.accepts("html")) return next();
-    void sendRoomPage(req, res, req.params.roomNumber);
+    void sendRoomPage(req, res, req.params.roomNumber).catch(next);
   });
   app.get("/c/:roomId", async (req, res, next) => {
     if (!req.accepts("html")) return next();
@@ -30551,7 +30558,7 @@ function registerRoomPage(app, distPath) {
       }
     } catch {
     }
-    void sendRoomPage(req, res, roomId);
+    void sendRoomPage(req, res, roomId).catch(next);
   });
 }
 

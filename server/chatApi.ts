@@ -3,6 +3,7 @@ import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { and, asc, desc, eq, gt, lt } from "drizzle-orm";
 import { chatMessages, chatParticipants, chatRooms } from "../drizzle/schema";
 import { getDb } from "./db";
+import { decryptMessage, encryptMessage } from "./messageCrypto";
 
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_TEXT_CHARS = 4000;
@@ -112,6 +113,26 @@ export function registerChatRoutes(app: Express) {
     }
   });
 
+  app.get("/api/chat/:roomId/info", async (req, res) => {
+    try {
+      const roomId = req.params.roomId;
+      if (await eraseExpiredRoom(roomId)) return fail(res, 410, "انتهى وقت هذه الغرفة، والرابط لم يعد صالحًا.");
+      const db = await dbOrFail(res);
+      if (!db) return;
+      const [room] = await db.select({ passwordHash: chatRooms.passwordHash, expiresAt: chatRooms.expiresAt })
+        .from(chatRooms).where(eq(chatRooms.id, roomId)).limit(1);
+      if (!room) return fail(res, 404, "هذا الرابط غير موجود أو لم يعد صالحًا.");
+      if (room.expiresAt && room.expiresAt.getTime() <= Date.now()) {
+        await db.delete(chatRooms).where(eq(chatRooms.id, roomId));
+        return fail(res, 410, "انتهى وقت هذه الغرفة، والرابط لم يعد صالحًا.");
+      }
+      res.set("Cache-Control", "no-store").json({ passwordRequired: Boolean(room.passwordHash) });
+    } catch (error) {
+      console.error("Read room info failed:", error instanceof Error ? error.message : "unknown");
+      fail(res, 500, "تعذر التحقق من الغرفة.");
+    }
+  });
+
   app.post("/api/chat/:roomId/join", async (req, res) => {
     try {
       const roomId = req.params.roomId;
@@ -174,7 +195,7 @@ export function registerChatRoutes(app: Express) {
       if (hasMore) messages = before > 0 ? messages.slice(1) : messages.slice(-80);
       res.set("Cache-Control", "no-store").json({
         room: { guestNumber: access.member.guestNumber, startedAt: access.room.startedAt, expiresAt: access.room.expiresAt, retentionMinutes: access.room.retentionMinutes },
-        messages: messages.map(message => ({ ...message, media: message.kind === "image" ? `/api/chat/${access.room.id}/media/${message.id}` : null })),
+        messages: messages.map(message => ({ ...message, body: decryptMessage(message.body), replyPreview: decryptMessage(message.replyPreview), media: message.kind === "image" ? `/api/chat/${access.room.id}/media/${message.id}` : null })),
         hasMore,
       });
     } catch (error) {
@@ -221,9 +242,9 @@ export function registerChatRoutes(app: Express) {
             const [parent] = await tx.select({ senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body }).from(chatMessages).where(and(eq(chatMessages.id, replyToId), eq(chatMessages.roomId, locked.id))).limit(1);
             if (!parent) throw new Error("INVALID_REPLY");
             replyToNumber = parent.senderNumber;
-            replyPreview = parent.kind === "image" ? "صورة" : (parent.body || "").slice(0, 240);
+            replyPreview = parent.kind === "image" ? "صورة" : (decryptMessage(parent.body) || "").slice(0, 240);
           }
-          await tx.insert(chatMessages).values({ roomId: locked.id, senderNumber: access.member.guestNumber, kind: "text", body, replyToId, replyToNumber, replyPreview });
+          await tx.insert(chatMessages).values({ roomId: locked.id, senderNumber: access.member.guestNumber, kind: "text", body: encryptMessage(body), replyToId, replyToNumber, replyPreview: replyPreview === null ? null : encryptMessage(replyPreview) });
         });
       } else if (kind === "image") {
         const base64 = req.body?.imageBase64;
@@ -246,9 +267,9 @@ export function registerChatRoutes(app: Express) {
             const [parent] = await tx.select({ senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body }).from(chatMessages).where(and(eq(chatMessages.id, replyToId), eq(chatMessages.roomId, locked.id))).limit(1);
             if (!parent) throw new Error("INVALID_REPLY");
             replyToNumber = parent.senderNumber;
-            replyPreview = parent.kind === "image" ? "صورة" : (parent.body || "").slice(0, 240);
+            replyPreview = parent.kind === "image" ? "صورة" : (decryptMessage(parent.body) || "").slice(0, 240);
           }
-          await tx.insert(chatMessages).values({ roomId: locked.id, senderNumber: access.member.guestNumber, kind: "image", imageMime: detectedMime, imageBytes: bytes.toString("base64"), replyToId, replyToNumber, replyPreview });
+          await tx.insert(chatMessages).values({ roomId: locked.id, senderNumber: access.member.guestNumber, kind: "image", imageMime: detectedMime, imageBytes: encryptMessage(bytes.toString("base64")), replyToId, replyToNumber, replyPreview: replyPreview === null ? null : encryptMessage(replyPreview) });
         });
       } else {
         return fail(res, 400, "المتاح في الغرفة هو النص والصور فقط.");
@@ -272,7 +293,7 @@ export function registerChatRoutes(app: Express) {
       const messageId = Number(req.params.messageId);
       const body = typeof req.body?.body === "string" ? req.body.body.trim() : "";
       if (!Number.isSafeInteger(messageId) || messageId < 1 || !body || body.length > MAX_TEXT_CHARS) return fail(res, 400, "الرسالة المعدّلة لازم تكون من حرف إلى 4000 حرف.");
-      const [result] = await access.db.update(chatMessages).set({ body, editedAt: new Date() })
+      const [result] = await access.db.update(chatMessages).set({ body: encryptMessage(body), editedAt: new Date() })
         .where(and(eq(chatMessages.id, messageId), eq(chatMessages.roomId, access.room.id), eq(chatMessages.senderNumber, access.member.guestNumber), eq(chatMessages.kind, "text")));
       if ((result as unknown as { affectedRows?: number }).affectedRows === 0) return fail(res, 404, "تقدر تعدّل رسائلك النصية فقط.");
       res.json({ ok: true });
@@ -307,7 +328,9 @@ export function registerChatRoutes(app: Express) {
         .from(chatMessages).where(and(eq(chatMessages.id, messageId), eq(chatMessages.roomId, access.room.id), eq(chatMessages.kind, "image"))).limit(1);
       if (!message?.imageBytes || !message.imageMime) return fail(res, 404, "الصورة غير موجودة.");
       res.set({ "Content-Type": message.imageMime, "Cache-Control": "private, no-store, max-age=0", "X-Content-Type-Options": "nosniff" });
-      res.send(Buffer.from(message.imageBytes, "base64"));
+      const plaintext = decryptMessage(message.imageBytes);
+      if (!plaintext) return fail(res, 404, "الصورة غير موجودة.");
+      res.send(Buffer.from(plaintext, "base64"));
     } catch (error) {
       console.error("Read chat image failed:", error instanceof Error ? error.message : "unknown");
       fail(res, 500, "تعذر تحميل الصورة.");

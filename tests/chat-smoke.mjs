@@ -12,6 +12,8 @@ assert.equal(createdRes.status, 201, "password room can be created");
 const created = await createdRes.json();
 assert.equal(created.guestNumber, 1, "creator is sequential guest 1");
 assert.match(created.roomId, /^[A-Za-z0-9_-]{32}$/);
+assert.equal((await request(`/api/chat/${created.roomId}/info`)).status, 200);
+assert.equal((await (await request(`/api/chat/${created.roomId}/info`)).json()).passwordRequired, true, "protected-room metadata reveals only that a password is required");
 assert.equal((await jsonPost(`/api/chat/${created.roomId}/join`, {})).status, 403, "protected room rejects missing password");
 assert.equal((await jsonPost(`/api/chat/${created.roomId}/join`, { password: "wrong-pass" })).status, 403, "protected room rejects wrong password");
 const joinedRes = await jsonPost(`/api/chat/${created.roomId}/join`, { password: "test-pass-123" });
@@ -21,6 +23,12 @@ assert.equal(joined.guestNumber, 2, "next entrant becomes guest 2");
 
 const textRes = await jsonPost(`/api/chat/${created.roomId}/messages`, { kind: "text", body: "رسالة اختبار" }, created.token);
 assert.equal(textRes.status, 201, "text message is accepted");
+const ciphertextDb = await mysql.createConnection(process.env.DATABASE_URL);
+try {
+  const [stored] = await ciphertextDb.execute("SELECT body FROM chat_messages WHERE room_id = ?", [created.roomId]);
+  assert.match(stored[0].body, /^gh1\./, "text is encrypted before it reaches database storage");
+  assert.notEqual(stored[0].body, "رسالة اختبار");
+} finally { await ciphertextDb.end(); }
 const initial = await (await jsonAuth(`/api/chat/${created.roomId}/messages`, joined.token)).json();
 assert.equal(initial.messages.length, 1);
 assert.equal(initial.messages[0].body, "رسالة اختبار");
@@ -55,6 +63,11 @@ assert.equal(imageRes.status, 201, "valid PNG image reply is accepted");
 const afterImage = await (await jsonAuth(`/api/chat/${created.roomId}/messages`, created.token)).json();
 const image = afterImage.messages.find(message => message.kind === "image");
 assert.ok(image?.media, "image is listed with protected media endpoint");
+const imageDb = await mysql.createConnection(process.env.DATABASE_URL);
+try {
+  const [stored] = await imageDb.execute("SELECT image_bytes FROM chat_messages WHERE id = ?", [image.id]);
+  assert.match(stored[0].image_bytes, /^gh1\./, "image bytes are encrypted before database storage");
+} finally { await imageDb.end(); }
 assert.equal(image.replyToNumber, 2, "image reply stores target participant");
 assert.equal(image.replyPreview, "رد على البداية", "image reply stores target preview");
 const mediaResponse = await request(image.media, { headers: { "x-chat-token": joined.token } });
@@ -68,6 +81,7 @@ assert.equal((await jsonAuth(`/api/chat/${created.roomId}/messages/${image.id}`,
 const openRes = await jsonPost("/api/chat", { retentionMinutes: null });
 assert.equal(openRes.status, 201, "open room can be created without expiry");
 const open = await openRes.json();
+assert.equal((await (await request(`/api/chat/${open.roomId}/info`)).json()).passwordRequired, false, "open-room metadata does not require a password");
 const secondJoin = await jsonPost(`/api/chat/${open.roomId}/join`, {});
 assert.equal(secondJoin.status, 200, "open room can be joined without a password");
 assert.equal((await secondJoin.json()).guestNumber, 2);

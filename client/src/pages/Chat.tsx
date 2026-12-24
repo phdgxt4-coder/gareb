@@ -268,10 +268,21 @@ export default function Chat({ roomId }: { roomId: string }) {
           const now = new Date().toISOString();
           const seen = new Set((p.participants ?? []).map(x => x.guestNumber));
           setOnlineBefore(previous => {
-            const lines: { id: number; kind: string; guestNumber: number; createdAt: string }[] = [];
-            for (const guest of seen) if (!previous.has(guest) && guest !== room?.guestNumber) lines.push({ id: Date.now() + guest, kind: "joined", guestNumber: guest, createdAt: now });
-            for (const guest of previous) if (!seen.has(guest) && guest !== room?.guestNumber) lines.push({ id: Date.now() + guest + 1000, kind: "left", guestNumber: guest, createdAt: now });
-            if (lines.length) setEvents(old => [...old, ...lines]);
+            setEvents(old => {
+              const byGuest = new Map(old.map(line => [line.guestNumber, line]));
+              for (const guest of seen) {
+                if (guest === room?.guestNumber) continue;
+                const line = byGuest.get(guest);
+                // A reconnect within fifteen seconds is not news: drop the line.
+                if (line && line.kind === "left" && Date.now() - new Date(line.createdAt).getTime() < 15_000) byGuest.delete(guest);
+                else if (!previous.has(guest)) byGuest.set(guest, { id: Date.now() + guest, kind: "joined", guestNumber: guest, createdAt: now });
+              }
+              for (const guest of previous) {
+                if (guest === room?.guestNumber || seen.has(guest)) continue;
+                byGuest.set(guest, { id: Date.now() + guest + 1000, kind: "left", guestNumber: guest, createdAt: now });
+              }
+              return [...byGuest.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-4);
+            });
             return seen;
           });
         } catch {}
@@ -289,7 +300,14 @@ export default function Chat({ roomId }: { roomId: string }) {
     return () => { closed = true; source?.close(); stopPoll(); if (retry !== null) window.clearTimeout(retry); };
   }, [token, ended, roomId, refresh]);
 
-  useEffect(() => { if (lastId > previousLastId.current) { const el=scrollRef.current; if(el) el.scrollTo({top:el.scrollHeight,behavior:"smooth"}); } previousLastId.current = lastId; }, [lastId]);
+  useEffect(() => {
+    if (lastId > previousLastId.current) {
+      const el = scrollRef.current;
+      // Never move the view under someone who is reading further up.
+      if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 140) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }
+    previousLastId.current = lastId;
+  }, [lastId]);
 
   async function joinWithPassword(value: string) { setBusy(true);setError("");try{let lastError: unknown = null;for(let attempt=1;attempt<=2;attempt+=1){try{const r=await fetch(`/api/chat/${roomId}/join`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:value})});const d=await r.json().catch(()=>({}));if(!r.ok){if(r.status===410||r.status===404){setEnded(true);throw new Error(d.error||"انتهت الغرفة.");}if(r.status===403)throw new Error(d.error||"كلمة المرور غير صحيحة.");throw new Error(d.error||"تعذر الدخول.");}sessionStorage.setItem(`ghareeb:${roomId}`,d.token);setToken(d.token);setError("");return;}catch(inner){lastError=inner;if(attempt===1)await new Promise(res=>setTimeout(res,500));}}throw lastError;}catch(x){setError(friendlyError(x,"تعذر الدخول للغرفة. جرّب تاني."));}finally{setBusy(false);} }
   async function join(e: FormEvent) { e.preventDefault(); await joinWithPassword(password); }

@@ -52,6 +52,7 @@ export function registerRoomPage(app: Express, distPath: string) {
     let title = "هحميك من المرشدين";
     let description = "غرفة دردشة برابط واحد، بدون حساب. الرسائل والصور تختفي بعد المدة اللي اختارها صاحب الغرفة.";
     let canonical = param;
+    let imageRoom: number | null = null;
     try {
       const db = ROOM_ID.test(param) ? await getDb() : null;
       if (db) {
@@ -65,6 +66,7 @@ export function registerRoomPage(app: Express, distPath: string) {
         if (room && !(room.expiresAt && room.expiresAt.getTime() <= Date.now())) {
           const retention = retentionLabel(room.retentionMinutes);
           canonical = String(room.roomNumber);
+          imageRoom = room.roomNumber;
           title = room.passwordHash ? "هحميك من المرشدين — غرفة محمية" : "هحميك من المرشدين — غرفة سرية";
           description = room.passwordHash
             ? `غرفة دردشة محمية بكلمة مرور · ${retention}`
@@ -77,19 +79,22 @@ export function registerRoomPage(app: Express, distPath: string) {
     // The address the app hands out, whatever host the request came in on: a
     // preview fetched through an old domain must still point at the live one.
     const origin = PRIMARY_ORIGIN;
+    // A real room shows its own picture; anything else keeps the site image.
+    const image = imageRoom !== null ? `${origin}/api/og/${imageRoom}.png` : `${origin}/og.jpg`;
     const meta = [
       `<meta property="og:type" content="website" />`,
       `<meta property="og:site_name" content="هحميك من المرشدين" />`,
       `<meta property="og:title" content="${escapeHtml(title)}" />`,
       `<meta property="og:description" content="${escapeHtml(description)}" />`,
       `<meta property="og:url" content="${escapeHtml(`${origin}/${canonical}`)}" />`,
-      `<meta property="og:image" content="${escapeHtml(`${origin}/og.jpg`)}" />`,
+      `<meta property="og:image" content="${escapeHtml(image)}" />`,
+      `<meta property="og:image:type" content="${image.endsWith(".png") ? "image/png" : "image/jpeg"}" />`,
       `<meta property="og:image:width" content="1200" />`,
       `<meta property="og:image:height" content="630" />`,
       `<meta name="twitter:card" content="summary_large_image" />`,
       `<meta name="twitter:title" content="${escapeHtml(title)}" />`,
       `<meta name="twitter:description" content="${escapeHtml(description)}" />`,
-      `<meta name="twitter:image" content="${escapeHtml(`${origin}/og.jpg`)}" />`,
+      `<meta name="twitter:image" content="${escapeHtml(image)}" />`,
       `<meta name="description" content="${escapeHtml(description)}" />`,
       `<title>${escapeHtml(title)}</title>`,
     ].join("\n    ");

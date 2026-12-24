@@ -1,6 +1,7 @@
 import express from "express";
 import path from "node:path";
 import { registerChatRoutes } from "./chatApi";
+import { registerOgRoute } from "./ogRoute";
 import { registerRoomPage } from "./roomPage";
 import { serveStatic, setupVite } from "./serve";
 import { isDatabaseConfigured } from "./db";
@@ -30,6 +31,7 @@ export async function createApp(options: { production: boolean; distPath: string
     res.set("Cache-Control", "no-store").json({ status: "ok", database: isDatabaseConfigured() ? "configured" : "missing" });
   });
   registerChatRoutes(app);
+  registerOgRoute(app);
 
   // An unknown API path is a JSON 404, never the app shell: a missing route must
   // not look like a success to a client or to a test.

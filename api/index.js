@@ -30116,6 +30116,23 @@ var cleanFileName = (value) => {
   const cleaned = base.replace(/[\u0000-\u001f\u007f"]/g, "").trim().slice(0, 180);
   return cleaned || "\u0645\u0644\u0641";
 };
+var IDLE_ROOM_MS = 60 * 6e4;
+var lastIdleSweep = 0;
+async function sweepIdleRooms(db) {
+  if (Date.now() - lastIdleSweep < 12e4) return 0;
+  lastIdleSweep = Date.now();
+  try {
+    const [result] = await db.execute(sql`
+      delete r from chat_rooms r
+      left join (select room_id, max(created_at) as last_message from chat_messages group by room_id) m on m.room_id = r.id
+      where coalesce(m.last_message, r.created_at) < (now() - interval 60 minute)
+    `);
+    return Number(result.affectedRows ?? 0);
+  } catch (error) {
+    console.error("Idle sweep failed:", error instanceof Error ? error.message : "unknown");
+    return 0;
+  }
+}
 var newToken = (size = 24) => (0, import_node_crypto2.randomBytes)(size).toString("base64url");
 var SUFFIX_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 var suffixEnabled = () => process.env.ROOM_LINK_SUFFIX === "on";
@@ -30226,6 +30243,7 @@ function registerChatRoutes(app) {
       }
       const db = await dbOrFail(res);
       if (!db) return;
+      await sweepIdleRooms(db);
       const retentionMinutes = req.body?.retentionMinutes === null ? null : Number(req.body?.retentionMinutes ?? 420);
       if (retentionMinutes !== null && (!Number.isSafeInteger(retentionMinutes) || retentionMinutes < 1 || retentionMinutes > 3e6)) return fail(res, 400, "\u0645\u062F\u0629 \u0627\u0644\u0627\u062D\u062A\u0641\u0627\u0638 \u0644\u0627\u0632\u0645 \u062A\u0643\u0648\u0646 \u0645\u0646 \u062F\u0642\u064A\u0642\u0629 \u0625\u0644\u0649 3,000,000 \u062F\u0642\u064A\u0642\u0629.");
       const token = newToken();
@@ -30312,6 +30330,7 @@ function registerChatRoutes(app) {
       const access = await roomAndMember(req, res);
       if (!access) return;
       await touchMember(access.db, access.token, access.member.lastSeenAt);
+      void sweepIdleRooms(access.db);
       const after = Number(req.query.after || 0);
       const before = Number(req.query.before || 0);
       let messages;
@@ -30781,6 +30800,9 @@ data: ${JSON.stringify(data)}
       const db = await getDb();
       if (!db) return res.status(503).json({ ok: false });
       await db.delete(uploadSessions).where(and(isNull(uploadSessions.completedAt), lt(uploadSessions.createdAt, new Date(Date.now() - 2 * 60 * 6e4))));
+      await sweepIdleRooms(db);
+      lastIdleSweep = 0;
+      await sweepIdleRooms(db);
       const [gone] = await db.delete(chatRooms).where(lt(chatRooms.expiresAt, /* @__PURE__ */ new Date()));
       res.set("Cache-Control", "no-store").json({ ok: true, removed: gone.affectedRows ?? 0 });
     } catch (error) {

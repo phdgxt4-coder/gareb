@@ -29,6 +29,29 @@ const cleanFileName = (value: unknown) => {
   const cleaned = base.replace(/[\u0000-\u001f\u007f"]/g, "").trim().slice(0, 180);
   return cleaned || "ملف";
 };
+
+// A room where nothing has been said for an hour is deleted, so no room holds
+// space for nothing. A room with no messages at all counts from its creation.
+// The check is cheap and runs at most once every two minutes per instance, on
+// whatever request happens to arrive, plus the daily sweep from the host.
+const IDLE_ROOM_MS = 60 * 60_000;
+let lastIdleSweep = 0;
+async function sweepIdleRooms(db: NonNullable<Awaited<ReturnType<typeof getDb>>>) {
+  if (Date.now() - lastIdleSweep < 120_000) return 0;
+  lastIdleSweep = Date.now();
+  try {
+    const [result] = await db.execute(sql`
+      delete r from chat_rooms r
+      left join (select room_id, max(created_at) as last_message from chat_messages group by room_id) m on m.room_id = r.id
+      where coalesce(m.last_message, r.created_at) < (now() - interval 60 minute)
+    `);
+    return Number((result as unknown as { affectedRows?: number }).affectedRows ?? 0);
+  } catch (error) {
+    console.error("Idle sweep failed:", error instanceof Error ? error.message : "unknown");
+    return 0;
+  }
+}
+
 const newToken = (size = 24) => randomBytes(size).toString("base64url");
 // A short suffix keeps the numbered link from being walked; plain numbers still
 // resolve, so turning it off is one environment variable.
@@ -157,6 +180,7 @@ export function registerChatRoutes(app: Express) {
       catch (error) { return fail(res, 400, error instanceof Error ? error.message : "كلمة المرور غير صالحة."); }
       const db = await dbOrFail(res);
       if (!db) return;
+      await sweepIdleRooms(db);
       const retentionMinutes = req.body?.retentionMinutes === null ? null : Number(req.body?.retentionMinutes ?? 420);
       if (retentionMinutes !== null && (!Number.isSafeInteger(retentionMinutes) || retentionMinutes < 1 || retentionMinutes > 3_000_000)) return fail(res, 400, "مدة الاحتفاظ لازم تكون من دقيقة إلى 3,000,000 دقيقة.");
       const token = newToken();
@@ -249,6 +273,7 @@ export function registerChatRoutes(app: Express) {
       const access = await roomAndMember(req, res);
       if (!access) return;
       await touchMember(access.db, access.token, access.member.lastSeenAt);
+      void sweepIdleRooms(access.db);
       const after = Number(req.query.after || 0);
       const before = Number(req.query.before || 0);
       let messages;
@@ -752,6 +777,9 @@ export function registerChatRoutes(app: Express) {
       const db = await getDb();
       if (!db) return res.status(503).json({ ok: false });
       await db.delete(uploadSessions).where(and(isNull(uploadSessions.completedAt), lt(uploadSessions.createdAt, new Date(Date.now() - 2 * 60 * 60_000))));
+      await sweepIdleRooms(db);
+      lastIdleSweep = 0;
+      await sweepIdleRooms(db);
       const [gone] = await db.delete(chatRooms).where(lt(chatRooms.expiresAt, new Date()));
       res.set("Cache-Control", "no-store").json({ ok: true, removed: (gone as unknown as { affectedRows?: number }).affectedRows ?? 0 });
     } catch (error) {

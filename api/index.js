@@ -29614,11 +29614,13 @@ var chatMessages = mysqlTable("chat_messages", {
   id: int("id").autoincrement().primaryKey(),
   roomId: varchar("room_id", { length: 48 }).notNull().references(() => chatRooms.id, { onDelete: "cascade" }),
   senderNumber: int("sender_number").notNull(),
-  kind: mysqlEnum("kind", ["text", "image"]).notNull(),
+  kind: mysqlEnum("kind", ["text", "image", "file"]).notNull(),
   body: text("body"),
   imageMime: varchar("image_mime", { length: 32 }),
   imageBytes: mediumtext("image_bytes"),
   imageByteSize: int("image_byte_size"),
+  // Original name of an uploaded file; the payload itself lives in the columns above.
+  fileName: varchar("file_name", { length: 180 }),
   editedAt: timestamp("edited_at"),
   replyToId: int("reply_to_id"),
   replyToNumber: int("reply_to_number"),
@@ -30067,11 +30069,19 @@ var LIMITS = {
 
 // server/chatApi.ts
 var MAX_IMAGE_BYTES = 3 * 1024 * 1024;
+var MAX_MEDIA_BYTES = 3 * 1024 * 1024;
 var MAX_TEXT_CHARS = 4e3;
 var MAX_MESSAGES_PER_ROOM = 3e3;
-var MAX_ROOM_IMAGE_BYTES = 40 * 1024 * 1024;
+var MAX_ROOM_IMAGE_BYTES = 60 * 1024 * 1024;
 var PRESENCE_WINDOW_MS = 9e4;
 var IMAGE_TYPES = /* @__PURE__ */ new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
+var INLINE_TYPES = /* @__PURE__ */ new Set([...IMAGE_TYPES, "video/mp4", "video/webm", "video/quicktime", "audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/webm", "audio/aac"]);
+var cleanFileName = (value) => {
+  const raw = typeof value === "string" ? value : "";
+  const base = raw.split(/[\\/]/).pop() ?? "";
+  const cleaned = base.replace(/[\u0000-\u001f\u007f"]/g, "").trim().slice(0, 180);
+  return cleaned || "\u0645\u0644\u0641";
+};
 var newToken = (size = 24) => (0, import_node_crypto2.randomBytes)(size).toString("base64url");
 var SUFFIX_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 var suffixEnabled = () => process.env.ROOM_LINK_SUFFIX === "on";
@@ -30161,6 +30171,8 @@ var messageColumns = {
   kind: chatMessages.kind,
   body: chatMessages.body,
   imageMime: chatMessages.imageMime,
+  imageByteSize: chatMessages.imageByteSize,
+  fileName: chatMessages.fileName,
   createdAt: chatMessages.createdAt,
   editedAt: chatMessages.editedAt,
   replyToId: chatMessages.replyToId,
@@ -30293,7 +30305,7 @@ function registerChatRoutes(app) {
           isCreator: Boolean(access.room.creatorToken) && access.room.creatorToken === access.token
         },
         members: { online: Number(presence?.online ?? 0), total: access.room.guestCount },
-        messages: messages.map((message) => ({ ...message, body: decryptMessage(message.body), replyPreview: decryptMessage(message.replyPreview), media: message.kind === "image" ? `/api/chat/${access.room.id}/media/${message.id}` : null })),
+        messages: messages.map((message) => ({ ...message, body: decryptMessage(message.body), replyPreview: decryptMessage(message.replyPreview), media: message.kind === "text" ? null : `/api/chat/${access.room.id}/media/${message.id}` })),
         hasMore
       });
     } catch (error) {
@@ -30322,9 +30334,10 @@ function registerChatRoutes(app) {
       const access = await roomAndMember(req, res);
       if (!access) return;
       const kind = req.body?.kind;
-      const sendLimit = kind === "image" ? LIMITS.imagesPerToken : LIMITS.messagesPerToken;
+      const isMedia = kind === "image" || kind === "file";
+      const sendLimit = isMedia ? LIMITS.imagesPerToken : LIMITS.messagesPerToken;
       const send = limit(`send:${access.token}`, sendLimit.max, sendLimit.windowMs);
-      if (!send.ok) return tooMany(res, send.retryAfterSeconds, kind === "image" ? "\u0628\u0639\u062A \u0635\u0648\u0631 \u0643\u062A\u064A\u0631 \u0628\u0633\u0631\u0639\u0629. \u0627\u0633\u062A\u0646\u0649 \u0634\u0648\u064A\u0629." : "\u0628\u062A\u0628\u0639\u062A \u0628\u0633\u0631\u0639\u0629 \u0632\u064A\u0627\u062F\u0629. \u0627\u0633\u062A\u0646\u0649 \u0634\u0648\u064A\u0629.");
+      if (!send.ok) return tooMany(res, send.retryAfterSeconds, isMedia ? "\u0628\u0639\u062A \u0645\u0644\u0641\u0627\u062A \u0643\u062A\u064A\u0631 \u0628\u0633\u0631\u0639\u0629. \u0627\u0633\u062A\u0646\u0649 \u0634\u0648\u064A\u0629." : "\u0628\u062A\u0628\u0639\u062A \u0628\u0633\u0631\u0639\u0629 \u0632\u064A\u0627\u062F\u0629. \u0627\u0633\u062A\u0646\u0649 \u0634\u0648\u064A\u0629.");
       if (access.room.messageCount >= MAX_MESSAGES_PER_ROOM) return fail(res, 409, "\u0627\u0644\u063A\u0631\u0641\u0629 \u0648\u0635\u0644\u062A \u0644\u062D\u062F \u0627\u0644\u0631\u0633\u0627\u0626\u0644. \u0627\u0639\u0645\u0644 \u063A\u0631\u0641\u0629 \u062C\u062F\u064A\u062F\u0629.");
       const now = /* @__PURE__ */ new Date();
       if (access.room.expiresAt && access.room.expiresAt.getTime() <= now.getTime()) {
@@ -30346,7 +30359,7 @@ function registerChatRoutes(app) {
             const [parent] = await tx.select({ senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body }).from(chatMessages).where(and(eq(chatMessages.id, replyToId), eq(chatMessages.roomId, locked.id))).limit(1);
             if (!parent) throw new Error("INVALID_REPLY");
             replyToNumber = parent.senderNumber;
-            replyPreview = parent.kind === "image" ? "\u0635\u0648\u0631\u0629" : (decryptMessage(parent.body) || "").slice(0, 240);
+            replyPreview = parent.kind === "image" ? "\u0635\u0648\u0631\u0629" : parent.kind === "file" ? "\u0645\u0644\u0641" : (decryptMessage(parent.body) || "").slice(0, 240);
           }
           await tx.insert(chatMessages).values({ roomId: locked.id, senderNumber: access.member.guestNumber, kind: "text", body: encryptMessage(body), replyToId, replyToNumber, replyPreview: replyPreview === null ? null : encryptMessage(replyPreview) });
         });
@@ -30378,12 +30391,56 @@ function registerChatRoutes(app) {
             const [parent] = await tx.select({ senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body }).from(chatMessages).where(and(eq(chatMessages.id, replyToId), eq(chatMessages.roomId, locked.id))).limit(1);
             if (!parent) throw new Error("INVALID_REPLY");
             replyToNumber = parent.senderNumber;
-            replyPreview = parent.kind === "image" ? "\u0635\u0648\u0631\u0629" : (decryptMessage(parent.body) || "").slice(0, 240);
+            replyPreview = parent.kind === "image" ? "\u0635\u0648\u0631\u0629" : parent.kind === "file" ? "\u0645\u0644\u0641" : (decryptMessage(parent.body) || "").slice(0, 240);
           }
           await tx.insert(chatMessages).values({ roomId: locked.id, senderNumber: access.member.guestNumber, kind: "image", imageMime: detectedMime, imageBytes: encryptMessage(bytes.toString("base64")), imageByteSize: bytes.length, replyToId, replyToNumber, replyPreview: replyPreview === null ? null : encryptMessage(replyPreview) });
         });
+      } else if (kind === "file") {
+        const base64 = req.body?.mediaBase64;
+        const claimedMime = typeof req.body?.mimeType === "string" ? req.body.mimeType.toLowerCase().slice(0, 100) : "";
+        if (typeof base64 !== "string" || !/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(claimedMime)) return fail(res, 400, "\u0646\u0648\u0639 \u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u0639\u0631\u0648\u0641.");
+        const estimate = Math.floor(base64.length * 3 / 4);
+        if (estimate < 1 || estimate > MAX_MEDIA_BYTES) return fail(res, 413, "\u0623\u0643\u0628\u0631 \u062D\u062C\u0645 \u0644\u0644\u0645\u0644\u0641 3 \u0645\u064A\u063A\u0627\u0628\u0627\u064A\u062A.");
+        const bytes = Buffer.from(base64, "base64");
+        if (bytes.length < 1 || bytes.length > MAX_MEDIA_BYTES) return fail(res, 413, "\u0623\u0643\u0628\u0631 \u062D\u062C\u0645 \u0644\u0644\u0645\u0644\u0641 3 \u0645\u064A\u063A\u0627\u0628\u0627\u064A\u062A.");
+        if (access.room.imageBytesTotal + bytes.length > MAX_ROOM_IMAGE_BYTES) return fail(res, 409, "\u0627\u0644\u063A\u0631\u0641\u0629 \u0648\u0635\u0644\u062A \u0644\u062D\u062F \u0627\u0644\u0645\u0633\u0627\u062D\u0629 \u0627\u0644\u0645\u0633\u0645\u0648\u062D \u0628\u0647\u0627. \u0627\u0639\u0645\u0644 \u063A\u0631\u0641\u0629 \u062C\u062F\u064A\u062F\u0629.");
+        const storedMime = IMAGE_TYPES.has(claimedMime) ? imageKind(bytes) ?? "application/octet-stream" : claimedMime;
+        const fileName = cleanFileName(req.body?.fileName);
+        await access.db.transaction(async (tx) => {
+          const [locked] = await tx.select().from(chatRooms).where(eq(chatRooms.id, access.room.id)).limit(1).for("update");
+          if (!locked || locked.expiresAt && locked.expiresAt.getTime() <= Date.now()) throw new Error("ROOM_EXPIRED");
+          if (locked.imageBytesTotal + bytes.length > MAX_ROOM_IMAGE_BYTES) throw new Error("ROOM_IMAGE_CAP");
+          const expiresAt = locked.expiresAt ?? (locked.retentionMinutes === null ? null : new Date(Date.now() + locked.retentionMinutes * 6e4));
+          await tx.update(chatRooms).set({
+            startedAt: locked.startedAt ?? now,
+            expiresAt,
+            messageCount: locked.messageCount + 1,
+            imageBytesTotal: locked.imageBytesTotal + bytes.length
+          }).where(eq(chatRooms.id, locked.id));
+          let replyToId = null, replyToNumber = null, replyPreview = null;
+          if (req.body?.replyToId !== void 0 && req.body?.replyToId !== null) {
+            replyToId = Number(req.body.replyToId);
+            if (!Number.isSafeInteger(replyToId) || replyToId < 1) throw new Error("INVALID_REPLY");
+            const [parent] = await tx.select({ senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body }).from(chatMessages).where(and(eq(chatMessages.id, replyToId), eq(chatMessages.roomId, locked.id))).limit(1);
+            if (!parent) throw new Error("INVALID_REPLY");
+            replyToNumber = parent.senderNumber;
+            replyPreview = parent.kind === "image" ? "\u0635\u0648\u0631\u0629" : parent.kind === "file" ? "\u0645\u0644\u0641" : (decryptMessage(parent.body) || "").slice(0, 240);
+          }
+          await tx.insert(chatMessages).values({
+            roomId: locked.id,
+            senderNumber: access.member.guestNumber,
+            kind: "file",
+            imageMime: storedMime,
+            imageBytes: encryptMessage(bytes.toString("base64")),
+            imageByteSize: bytes.length,
+            fileName,
+            replyToId,
+            replyToNumber,
+            replyPreview: replyPreview === null ? null : encryptMessage(replyPreview)
+          });
+        });
       } else {
-        return fail(res, 400, "\u0627\u0644\u0645\u062A\u0627\u062D \u0641\u064A \u0627\u0644\u063A\u0631\u0641\u0629 \u0647\u0648 \u0627\u0644\u0646\u0635 \u0648\u0627\u0644\u0635\u0648\u0631 \u0641\u0642\u0637.");
+        return fail(res, 400, "\u0627\u0644\u0645\u062A\u0627\u062D \u0641\u064A \u0627\u0644\u063A\u0631\u0641\u0629 \u0647\u0648 \u0627\u0644\u0646\u0635 \u0648\u0627\u0644\u0645\u0644\u0641\u0627\u062A \u0641\u0642\u0637.");
       }
       res.status(201).json({ ok: true });
     } catch (error) {
@@ -30448,9 +30505,17 @@ function registerChatRoutes(app) {
       if (!access) return;
       const messageId = Number(req.params.messageId);
       if (!Number.isSafeInteger(messageId) || messageId < 1) return fail(res, 404, "\u0627\u0644\u0635\u0648\u0631\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629.");
-      const [message] = await access.db.select({ imageBytes: chatMessages.imageBytes, imageMime: chatMessages.imageMime }).from(chatMessages).where(and(eq(chatMessages.id, messageId), eq(chatMessages.roomId, access.room.id), eq(chatMessages.kind, "image"))).limit(1);
-      if (!message?.imageBytes || !message.imageMime) return fail(res, 404, "\u0627\u0644\u0635\u0648\u0631\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629.");
-      res.set({ "Content-Type": message.imageMime, "Cache-Control": "private, no-store, max-age=0", "X-Content-Type-Options": "nosniff" });
+      const [message] = await access.db.select({ imageBytes: chatMessages.imageBytes, imageMime: chatMessages.imageMime, fileName: chatMessages.fileName }).from(chatMessages).where(and(eq(chatMessages.id, messageId), eq(chatMessages.roomId, access.room.id), inArray(chatMessages.kind, ["image", "file"]))).limit(1);
+      if (!message?.imageBytes || !message.imageMime) return fail(res, 404, "\u0627\u0644\u0645\u0644\u0641 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F.");
+      const inline = INLINE_TYPES.has(message.imageMime);
+      const disposition = inline ? "inline" : `attachment; filename="${encodeURIComponent(message.fileName ?? "file")}"`;
+      res.set({
+        "Content-Type": inline ? message.imageMime : "application/octet-stream",
+        "Content-Disposition": disposition,
+        "Content-Security-Policy": "sandbox; default-src 'none'",
+        "Cache-Control": "private, no-store, max-age=0",
+        "X-Content-Type-Options": "nosniff"
+      });
       const plaintext = decryptMessage(message.imageBytes);
       if (!plaintext) return fail(res, 404, "\u0627\u0644\u0635\u0648\u0631\u0629 \u063A\u064A\u0631 \u0645\u0648\u062C\u0648\u062F\u0629.");
       res.send(Buffer.from(plaintext, "base64"));

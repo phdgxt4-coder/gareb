@@ -1,19 +1,31 @@
 import type { Express, Request, Response } from "express";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { and, asc, desc, eq, gt, gte, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, lt, sql } from "drizzle-orm";
 import { chatMessages, chatParticipants, chatRooms, roomSequence } from "../drizzle/schema";
 import { getDb } from "./db";
 import { decryptMessage, encryptMessage } from "./messageCrypto";
 import { LIMITS, clientIp, limit } from "./rateLimit";
 
 const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
+// Any file type, same per-file ceiling as an image: the host refuses bodies over
+// 4.5 MB, so one file per request keeps uploads inside that limit.
+const MAX_MEDIA_BYTES = 3 * 1024 * 1024;
+const MAX_FILES_PER_SEND = 20;
 const MAX_TEXT_CHARS = 4000;
 // Per-room ceilings: they bound how much one shared link can cost the database.
 const MAX_MESSAGES_PER_ROOM = 3000;
-const MAX_ROOM_IMAGE_BYTES = 40 * 1024 * 1024;
+const MAX_ROOM_IMAGE_BYTES = 60 * 1024 * 1024;
 // A member counts as present while their tab is polling; the poll runs every ~3s.
 const PRESENCE_WINDOW_MS = 90_000;
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
+// Anything else is stored and handed back as a download, never rendered in place.
+const INLINE_TYPES = new Set([...IMAGE_TYPES, "video/mp4", "video/webm", "video/quicktime", "audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/webm", "audio/aac"]);
+const cleanFileName = (value: unknown) => {
+  const raw = typeof value === "string" ? value : "";
+  const base = raw.split(/[\\/]/).pop() ?? "";
+  const cleaned = base.replace(/[\u0000-\u001f\u007f"]/g, "").trim().slice(0, 180);
+  return cleaned || "ملف";
+};
 const newToken = (size = 24) => randomBytes(size).toString("base64url");
 // A short suffix keeps the numbered link from being walked; plain numbers still
 // resolve, so turning it off is one environment variable.
@@ -123,6 +135,8 @@ const messageColumns = {
   kind: chatMessages.kind,
   body: chatMessages.body,
   imageMime: chatMessages.imageMime,
+  imageByteSize: chatMessages.imageByteSize,
+  fileName: chatMessages.fileName,
   createdAt: chatMessages.createdAt,
   editedAt: chatMessages.editedAt,
   replyToId: chatMessages.replyToId,
@@ -264,7 +278,7 @@ export function registerChatRoutes(app: Express) {
           isCreator: Boolean(access.room.creatorToken) && access.room.creatorToken === access.token,
         },
         members: { online: Number(presence?.online ?? 0), total: access.room.guestCount },
-        messages: messages.map(message => ({ ...message, body: decryptMessage(message.body), replyPreview: decryptMessage(message.replyPreview), media: message.kind === "image" ? `/api/chat/${access.room.id}/media/${message.id}` : null })),
+        messages: messages.map(message => ({ ...message, body: decryptMessage(message.body), replyPreview: decryptMessage(message.replyPreview), media: message.kind === "text" ? null : `/api/chat/${access.room.id}/media/${message.id}` })),
         hasMore,
       });
     } catch (error) {
@@ -298,9 +312,10 @@ export function registerChatRoutes(app: Express) {
       const access = await roomAndMember(req, res);
       if (!access) return;
       const kind = req.body?.kind;
-      const sendLimit = kind === "image" ? LIMITS.imagesPerToken : LIMITS.messagesPerToken;
+      const isMedia = kind === "image" || kind === "file";
+      const sendLimit = isMedia ? LIMITS.imagesPerToken : LIMITS.messagesPerToken;
       const send = limit(`send:${access.token}`, sendLimit.max, sendLimit.windowMs);
-      if (!send.ok) return tooMany(res, send.retryAfterSeconds, kind === "image" ? "بعت صور كتير بسرعة. استنى شوية." : "بتبعت بسرعة زيادة. استنى شوية.");
+      if (!send.ok) return tooMany(res, send.retryAfterSeconds, isMedia ? "بعت ملفات كتير بسرعة. استنى شوية." : "بتبعت بسرعة زيادة. استنى شوية.");
       if (access.room.messageCount >= MAX_MESSAGES_PER_ROOM) return fail(res, 409, "الغرفة وصلت لحد الرسائل. اعمل غرفة جديدة.");
       const now = new Date();
       if (access.room.expiresAt && access.room.expiresAt.getTime() <= now.getTime()) {
@@ -322,7 +337,7 @@ export function registerChatRoutes(app: Express) {
             const [parent] = await tx.select({ senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body }).from(chatMessages).where(and(eq(chatMessages.id, replyToId), eq(chatMessages.roomId, locked.id))).limit(1);
             if (!parent) throw new Error("INVALID_REPLY");
             replyToNumber = parent.senderNumber;
-            replyPreview = parent.kind === "image" ? "صورة" : (decryptMessage(parent.body) || "").slice(0, 240);
+            replyPreview = parent.kind === "image" ? "صورة" : parent.kind === "file" ? "ملف" : (decryptMessage(parent.body) || "").slice(0, 240);
           }
           await tx.insert(chatMessages).values({ roomId: locked.id, senderNumber: access.member.guestNumber, kind: "text", body: encryptMessage(body), replyToId, replyToNumber, replyPreview: replyPreview === null ? null : encryptMessage(replyPreview) });
         });
@@ -354,12 +369,50 @@ export function registerChatRoutes(app: Express) {
             const [parent] = await tx.select({ senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body }).from(chatMessages).where(and(eq(chatMessages.id, replyToId), eq(chatMessages.roomId, locked.id))).limit(1);
             if (!parent) throw new Error("INVALID_REPLY");
             replyToNumber = parent.senderNumber;
-            replyPreview = parent.kind === "image" ? "صورة" : (decryptMessage(parent.body) || "").slice(0, 240);
+            replyPreview = parent.kind === "image" ? "صورة" : parent.kind === "file" ? "ملف" : (decryptMessage(parent.body) || "").slice(0, 240);
           }
           await tx.insert(chatMessages).values({ roomId: locked.id, senderNumber: access.member.guestNumber, kind: "image", imageMime: detectedMime, imageBytes: encryptMessage(bytes.toString("base64")), imageByteSize: bytes.length, replyToId, replyToNumber, replyPreview: replyPreview === null ? null : encryptMessage(replyPreview) });
         });
+      } else if (kind === "file") {
+        const base64 = req.body?.mediaBase64;
+        const claimedMime = typeof req.body?.mimeType === "string" ? req.body.mimeType.toLowerCase().slice(0, 100) : "";
+        if (typeof base64 !== "string" || !/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(claimedMime)) return fail(res, 400, "نوع الملف غير معروف.");
+        const estimate = Math.floor(base64.length * 3 / 4);
+        if (estimate < 1 || estimate > MAX_MEDIA_BYTES) return fail(res, 413, "أكبر حجم للملف 3 ميغابايت.");
+        const bytes = Buffer.from(base64, "base64");
+        if (bytes.length < 1 || bytes.length > MAX_MEDIA_BYTES) return fail(res, 413, "أكبر حجم للملف 3 ميغابايت.");
+        if (access.room.imageBytesTotal + bytes.length > MAX_ROOM_IMAGE_BYTES) return fail(res, 409, "الغرفة وصلت لحد المساحة المسموح بها. اعمل غرفة جديدة.");
+        // A picture keeps its picture type; everything else is handed back as a download.
+        const storedMime = IMAGE_TYPES.has(claimedMime) ? (imageKind(bytes) ?? "application/octet-stream") : claimedMime;
+        const fileName = cleanFileName(req.body?.fileName);
+        await access.db.transaction(async tx => {
+          const [locked] = await tx.select().from(chatRooms).where(eq(chatRooms.id, access.room.id)).limit(1).for("update");
+          if (!locked || (locked.expiresAt && locked.expiresAt.getTime() <= Date.now())) throw new Error("ROOM_EXPIRED");
+          if (locked.imageBytesTotal + bytes.length > MAX_ROOM_IMAGE_BYTES) throw new Error("ROOM_IMAGE_CAP");
+          const expiresAt = locked.expiresAt ?? (locked.retentionMinutes === null ? null : new Date(Date.now() + locked.retentionMinutes * 60_000));
+          await tx.update(chatRooms).set({
+            startedAt: locked.startedAt ?? now,
+            expiresAt,
+            messageCount: locked.messageCount + 1,
+            imageBytesTotal: locked.imageBytesTotal + bytes.length,
+          }).where(eq(chatRooms.id, locked.id));
+          let replyToId: number | null = null, replyToNumber: number | null = null, replyPreview: string | null = null;
+          if (req.body?.replyToId !== undefined && req.body?.replyToId !== null) {
+            replyToId = Number(req.body.replyToId);
+            if (!Number.isSafeInteger(replyToId) || replyToId < 1) throw new Error("INVALID_REPLY");
+            const [parent] = await tx.select({ senderNumber: chatMessages.senderNumber, kind: chatMessages.kind, body: chatMessages.body }).from(chatMessages).where(and(eq(chatMessages.id, replyToId), eq(chatMessages.roomId, locked.id))).limit(1);
+            if (!parent) throw new Error("INVALID_REPLY");
+            replyToNumber = parent.senderNumber;
+            replyPreview = parent.kind === "image" ? "صورة" : parent.kind === "file" ? "ملف" : (decryptMessage(parent.body) || "").slice(0, 240);
+          }
+          await tx.insert(chatMessages).values({
+            roomId: locked.id, senderNumber: access.member.guestNumber, kind: "file",
+            imageMime: storedMime, imageBytes: encryptMessage(bytes.toString("base64")), imageByteSize: bytes.length,
+            fileName, replyToId, replyToNumber, replyPreview: replyPreview === null ? null : encryptMessage(replyPreview),
+          });
+        });
       } else {
-        return fail(res, 400, "المتاح في الغرفة هو النص والصور فقط.");
+        return fail(res, 400, "المتاح في الغرفة هو النص والملفات فقط.");
       }
       res.status(201).json({ ok: true });
     } catch (error) {
@@ -430,10 +483,19 @@ export function registerChatRoutes(app: Express) {
       if (!access) return;
       const messageId = Number(req.params.messageId);
       if (!Number.isSafeInteger(messageId) || messageId < 1) return fail(res, 404, "الصورة غير موجودة.");
-      const [message] = await access.db.select({ imageBytes: chatMessages.imageBytes, imageMime: chatMessages.imageMime })
-        .from(chatMessages).where(and(eq(chatMessages.id, messageId), eq(chatMessages.roomId, access.room.id), eq(chatMessages.kind, "image"))).limit(1);
-      if (!message?.imageBytes || !message.imageMime) return fail(res, 404, "الصورة غير موجودة.");
-      res.set({ "Content-Type": message.imageMime, "Cache-Control": "private, no-store, max-age=0", "X-Content-Type-Options": "nosniff" });
+      const [message] = await access.db.select({ imageBytes: chatMessages.imageBytes, imageMime: chatMessages.imageMime, fileName: chatMessages.fileName })
+        .from(chatMessages).where(and(eq(chatMessages.id, messageId), eq(chatMessages.roomId, access.room.id), inArray(chatMessages.kind, ["image", "file"]))).limit(1);
+      if (!message?.imageBytes || !message.imageMime) return fail(res, 404, "الملف غير موجود.");
+      const inline = INLINE_TYPES.has(message.imageMime);
+      // Nothing a stranger uploads is ever rendered as a page in our own origin.
+      const disposition = inline ? "inline" : `attachment; filename="${encodeURIComponent(message.fileName ?? "file")}"`;
+      res.set({
+        "Content-Type": inline ? message.imageMime : "application/octet-stream",
+        "Content-Disposition": disposition,
+        "Content-Security-Policy": "sandbox; default-src 'none'",
+        "Cache-Control": "private, no-store, max-age=0",
+        "X-Content-Type-Options": "nosniff",
+      });
       const plaintext = decryptMessage(message.imageBytes);
       if (!plaintext) return fail(res, 404, "الصورة غير موجودة.");
       res.send(Buffer.from(plaintext, "base64"));

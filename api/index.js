@@ -30576,14 +30576,8 @@ function registerChatRoutes(app) {
       let lastId = Number(req.query.after || 0);
       let lastEventId = Number(req.query.afterEvent || 0);
       let closed = false;
-      let announced = false;
       req.on("close", () => {
         closed = true;
-        if (!announced) {
-          announced = true;
-          void access.db.insert(roomEvents).values({ roomId: access.room.id, kind: "left", guestNumber: access.member.guestNumber }).catch(() => {
-          });
-        }
       });
       const started = Date.now();
       const send = (event, data) => {
@@ -30606,9 +30600,10 @@ data: ${JSON.stringify(data)}
           lastEventId = events[events.length - 1].id;
           send("events", events);
         }
+        await touchMember(access.db, access.token, access.member.lastSeenAt);
         ticks += 1;
         if (ticks % 6 === 0) {
-          const online = await access.db.select({ guestNumber: chatParticipants.guestNumber, joinedAt: chatParticipants.joinedAt, lastSeenAt: chatParticipants.lastSeenAt }).from(chatParticipants).where(and(eq(chatParticipants.roomId, access.room.id), gte(chatParticipants.lastSeenAt, new Date(Date.now() - PRESENCE_WINDOW_MS)))).orderBy(asc(chatParticipants.guestNumber));
+          const online = await access.db.select({ guestNumber: chatParticipants.guestNumber, joinedAt: chatParticipants.joinedAt, lastSeenAt: chatParticipants.lastSeenAt }).from(chatParticipants).where(and(eq(chatParticipants.roomId, access.room.id), gte(chatParticipants.lastSeenAt, new Date(Date.now() - 8e3)))).orderBy(asc(chatParticipants.guestNumber));
           send("presence", { online: online.length, total: access.room.guestCount, participants: online });
         }
         send("ping", { t: Date.now() });

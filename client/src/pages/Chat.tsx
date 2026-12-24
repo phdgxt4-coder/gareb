@@ -164,6 +164,7 @@ export default function Chat({ roomId }: { roomId: string }) {
   const uploadSessionRef = useRef<string | null>(null);
   const [viewer, setViewer] = useState<{ src: string; type: string; name: string } | null>(null);
   const [events, setEvents] = useState<{ id: number; kind: string; guestNumber: number; createdAt: string }[]>([]);
+  const [onlineBefore, setOnlineBefore] = useState<Set<number>>(new Set());
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -259,8 +260,22 @@ export default function Chat({ roomId }: { roomId: string }) {
       } catch { startPoll(); return; }
       source.addEventListener("ready", () => { stopPoll(); setOffline(false); missesRef.current = 0; });
       source.addEventListener("messages", event => { try { merge(JSON.parse((event as MessageEvent).data) as ChatMessage[]); } catch {} });
-      source.addEventListener("events", event => { try { const list = JSON.parse((event as MessageEvent).data) as { id: number; kind: string; guestNumber: number; createdAt: string }[]; setEvents(old => { const seen = new Set(old.map(e => e.id)); return [...old, ...list.filter(e => !seen.has(e.id))]; }); } catch {} });
-      source.addEventListener("presence", event => { try { const p = JSON.parse((event as MessageEvent).data); setPresence({ online: p.online, total: p.total }); if (p.participants) setMembers(p.participants); } catch {} });
+      source.addEventListener("presence", event => {
+        try {
+          const p = JSON.parse((event as MessageEvent).data) as { online: number; total: number; participants?: { guestNumber: number }[] };
+          setPresence({ online: p.online, total: p.total });
+          if (p.participants) setMembers(p.participants);
+          const now = new Date().toISOString();
+          const seen = new Set((p.participants ?? []).map(x => x.guestNumber));
+          setOnlineBefore(previous => {
+            const lines: { id: number; kind: string; guestNumber: number; createdAt: string }[] = [];
+            for (const guest of seen) if (!previous.has(guest) && guest !== room?.guestNumber) lines.push({ id: Date.now() + guest, kind: "joined", guestNumber: guest, createdAt: now });
+            for (const guest of previous) if (!seen.has(guest) && guest !== room?.guestNumber) lines.push({ id: Date.now() + guest + 1000, kind: "left", guestNumber: guest, createdAt: now });
+            if (lines.length) setEvents(old => [...old, ...lines]);
+            return seen;
+          });
+        } catch {}
+      });
       source.addEventListener("bye", () => { source?.close(); source = null; connect(); });
       source.onerror = () => {
         source?.close();

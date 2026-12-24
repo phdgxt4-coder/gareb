@@ -535,16 +535,7 @@ export function registerChatRoutes(app: Express) {
       let lastId = Number(req.query.after || 0);
       let lastEventId = Number(req.query.afterEvent || 0);
       let closed = false;
-      let announced = false;
-      req.on("close", () => {
-        closed = true;
-        // The phone's connection is the presence signal: when it drops, the room
-        // hears about it at once instead of waiting for a poll to notice.
-        if (!announced) {
-          announced = true;
-          void access.db.insert(roomEvents).values({ roomId: access.room.id, kind: "left", guestNumber: access.member.guestNumber }).catch(() => {});
-        }
-      });
+      req.on("close", () => { closed = true; });
       const started = Date.now();
       const send = (event: string, data: unknown) => { if (!closed) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
       await touchMember(access.db, access.token, access.member.lastSeenAt);
@@ -565,11 +556,12 @@ export function registerChatRoutes(app: Express) {
           lastEventId = events[events.length - 1].id;
           send("events", events);
         }
+        await touchMember(access.db, access.token, access.member.lastSeenAt);
         ticks += 1;
         if (ticks % 6 === 0) {
           const online = await access.db.select({ guestNumber: chatParticipants.guestNumber, joinedAt: chatParticipants.joinedAt, lastSeenAt: chatParticipants.lastSeenAt })
             .from(chatParticipants)
-            .where(and(eq(chatParticipants.roomId, access.room.id), gte(chatParticipants.lastSeenAt, new Date(Date.now() - PRESENCE_WINDOW_MS))))
+            .where(and(eq(chatParticipants.roomId, access.room.id), gte(chatParticipants.lastSeenAt, new Date(Date.now() - 8_000))))
             .orderBy(asc(chatParticipants.guestNumber));
           send("presence", { online: online.length, total: access.room.guestCount, participants: online });
         }

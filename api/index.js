@@ -30122,12 +30122,16 @@ async function sweepIdleRooms(db) {
   if (Date.now() - lastIdleSweep < 12e4) return 0;
   lastIdleSweep = Date.now();
   try {
-    const [result] = await db.execute(sql`
-      delete r from chat_rooms r
-      left join (select room_id, max(created_at) as last_message from chat_messages group by room_id) m on m.room_id = r.id
-      where coalesce(m.last_message, r.created_at) < (now() - interval 60 minute)
-    `);
-    return Number(result.affectedRows ?? 0);
+    const rooms = await db.select({ id: chatRooms.id, createdAt: chatRooms.createdAt }).from(chatRooms);
+    if (!rooms.length) return 0;
+    const lastByRoom = /* @__PURE__ */ new Map();
+    const rows = await db.select({ roomId: chatMessages.roomId, last: sql`max(${chatMessages.createdAt})` }).from(chatMessages).groupBy(chatMessages.roomId);
+    for (const row of rows) if (row.last) lastByRoom.set(row.roomId, new Date(row.last).getTime());
+    const cutoff = Date.now() - IDLE_ROOM_MS;
+    const idle = rooms.filter((room) => (lastByRoom.get(room.id) ?? room.createdAt.getTime()) < cutoff).map((room) => room.id);
+    if (!idle.length) return 0;
+    await db.delete(chatRooms).where(inArray(chatRooms.id, idle));
+    return idle.length;
   } catch (error) {
     console.error("Idle sweep failed:", error instanceof Error ? error.message : "unknown");
     return 0;

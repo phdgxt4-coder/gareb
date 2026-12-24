@@ -39,7 +39,9 @@ export function clientIp(req: Request): string {
 }
 
 export const LIMITS = {
-  createRoomPerIp: { max: 10, windowMs: 60 * 60_000 },
+  // Many people share one carrier address (mobile networks especially), so this
+  // stays loose enough that neighbours do not block each other.
+  createRoomPerIp: { max: 30, windowMs: 60 * 60_000 },
   joinPerRoom: { max: 20, windowMs: 10 * 60_000 },
   messagesPerToken: { max: 30, windowMs: 60_000 },
   imagesPerToken: { max: 6, windowMs: 60_000 },

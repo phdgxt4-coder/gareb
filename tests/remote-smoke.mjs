@@ -84,7 +84,7 @@ console.log("creator-only room end ok");
 
 // Rate limit: room creation from one address is capped.
 let limited = false;
-for (let i = 0; i < 12; i += 1) {
+for (let i = 0; i < 40; i += 1) {
   const r = await post("/api/chat", { retentionMinutes: 1 });
   if (r.status === 429) { limited = true; break; }
 }

@@ -30056,7 +30056,9 @@ function clientIp(req) {
   return forwarded.replace(/^::ffff:/, "");
 }
 var LIMITS = {
-  createRoomPerIp: { max: 10, windowMs: 60 * 6e4 },
+  // Many people share one carrier address (mobile networks especially), so this
+  // stays loose enough that neighbours do not block each other.
+  createRoomPerIp: { max: 30, windowMs: 60 * 6e4 },
   joinPerRoom: { max: 20, windowMs: 10 * 6e4 },
   messagesPerToken: { max: 30, windowMs: 6e4 },
   imagesPerToken: { max: 6, windowMs: 6e4 },

@@ -1,7 +1,7 @@
 import type { Express, Request, Response } from "express";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, sql } from "drizzle-orm";
-import { chatMessages, chatParticipants, chatRooms, mediaParts, roomSequence, uploadSessions } from "../drizzle/schema";
+import { chatMessages, chatParticipants, chatRooms, mediaParts, roomCounter, uploadSessions } from "../drizzle/schema";
 import { getDb } from "./db";
 import { decryptMessage, encryptMessage } from "./messageCrypto";
 import { LIMITS, clientIp, limit } from "./rateLimit";
@@ -11,14 +11,14 @@ const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 // 4.5 MB, so one file per request keeps uploads inside that limit.
 const MAX_MEDIA_BYTES = 3 * 1024 * 1024;
 // A file sent in parts: each part stays under the host body limit, the whole file may be large.
-const MAX_FILE_BYTES = 50 * 1024 * 1024;
+const MAX_FILE_BYTES = 250 * 1024 * 1024;
 const MAX_PART_BYTES = 2_500_000;
 const MAX_PARTS = Math.ceil(MAX_FILE_BYTES / MAX_PART_BYTES);
 const MAX_FILES_PER_SEND = 20;
 const MAX_TEXT_CHARS = 4000;
 // Per-room ceilings: they bound how much one shared link can cost the database.
 const MAX_MESSAGES_PER_ROOM = 3000;
-const MAX_ROOM_IMAGE_BYTES = 250 * 1024 * 1024;
+const MAX_ROOM_IMAGE_BYTES = 1024 * 1024 * 1024;
 // A member counts as present while their tab is polling; the poll runs every ~3s.
 const PRESENCE_WINDOW_MS = 90_000;
 const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
@@ -160,10 +160,16 @@ export function registerChatRoutes(app: Express) {
       if (!db) return;
       const retentionMinutes = req.body?.retentionMinutes === null ? null : Number(req.body?.retentionMinutes ?? 420);
       if (retentionMinutes !== null && (!Number.isSafeInteger(retentionMinutes) || retentionMinutes < 1 || retentionMinutes > 3_000_000)) return fail(res, 400, "مدة الاحتفاظ لازم تكون من دقيقة إلى 3,000,000 دقيقة.");
-      const [sequence] = await db.insert(roomSequence).values({});
-      const roomNumber = Number((sequence as unknown as { insertId: number }).insertId);
-      const roomId = suffixEnabled() ? `${roomNumber}-${shortSuffix()}` : String(roomNumber);
       const token = newToken();
+      // The counter row is locked, incremented and read in one transaction, so
+      // consecutive numbers are guaranteed even when two people press at once.
+      const roomNumber = await db.transaction(async tx => {
+        await tx.insert(roomCounter).values({ id: 1, lastNumber: 0 }).onDuplicateKeyUpdate({ set: { lastNumber: sql`last_number` } });
+        await tx.update(roomCounter).set({ lastNumber: sql`${roomCounter.lastNumber} + 1` }).where(eq(roomCounter.id, 1));
+        const [row] = await tx.select({ lastNumber: roomCounter.lastNumber }).from(roomCounter).where(eq(roomCounter.id, 1)).limit(1).for("update");
+        return row.lastNumber;
+      });
+      const roomId = suffixEnabled() ? `${roomNumber}-${shortSuffix()}` : String(roomNumber);
       await db.insert(chatRooms).values({
         id: roomId,
         roomNumber,
@@ -504,7 +510,7 @@ export function registerChatRoutes(app: Express) {
       if (!open.ok) return tooMany(res, open.retryAfterSeconds, "بترفع ملفات كتير بسرعة. استنى شوية.");
       const size = Number(req.body?.size);
       const parts = Number(req.body?.parts);
-      if (!Number.isSafeInteger(size) || size < 1 || size > MAX_FILE_BYTES) return fail(res, 413, "أكبر حجم للملف 50 ميغابايت.");
+      if (!Number.isSafeInteger(size) || size < 1 || size > MAX_FILE_BYTES) return fail(res, 413, "أكبر حجم للملف 250 ميغابايت.");
       if (!Number.isSafeInteger(parts) || parts < 1 || parts > MAX_PARTS) return fail(res, 400, "عدد الأجزاء غير صحيح.");
       if (access.room.imageBytesTotal + size > MAX_ROOM_IMAGE_BYTES) return fail(res, 409, "الغرفة وصلت لحد المساحة المسموح بها.");
       const rawMime = typeof req.body?.mimeType === "string" ? req.body.mimeType.trim().toLowerCase().slice(0, 120) : "";

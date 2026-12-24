@@ -29585,6 +29585,10 @@ var MySqlTransaction = class extends MySqlDatabase {
 var roomSequence = mysqlTable("room_sequence", {
   id: int("id").autoincrement().primaryKey()
 });
+var roomCounter = mysqlTable("room_counter", {
+  id: int("id").primaryKey(),
+  lastNumber: int("last_number").notNull().default(0)
+});
 var chatRooms = mysqlTable("chat_rooms", {
   // The public identifier: "12" by default, or "12-a7f" when ROOM_LINK_SUFFIX=on.
   // The link is /12; older /c/... links redirect to it.
@@ -30090,12 +30094,12 @@ var LIMITS = {
 // server/chatApi.ts
 var MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 var MAX_MEDIA_BYTES = 3 * 1024 * 1024;
-var MAX_FILE_BYTES = 50 * 1024 * 1024;
+var MAX_FILE_BYTES = 250 * 1024 * 1024;
 var MAX_PART_BYTES = 25e5;
 var MAX_PARTS = Math.ceil(MAX_FILE_BYTES / MAX_PART_BYTES);
 var MAX_TEXT_CHARS = 4e3;
 var MAX_MESSAGES_PER_ROOM = 3e3;
-var MAX_ROOM_IMAGE_BYTES = 250 * 1024 * 1024;
+var MAX_ROOM_IMAGE_BYTES = 1024 * 1024 * 1024;
 var PRESENCE_WINDOW_MS = 9e4;
 var IMAGE_TYPES = /* @__PURE__ */ new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 var INLINE_TYPES = /* @__PURE__ */ new Set([...IMAGE_TYPES, "video/mp4", "video/webm", "video/quicktime", "audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/webm", "audio/aac"]);
@@ -30217,10 +30221,14 @@ function registerChatRoutes(app) {
       if (!db) return;
       const retentionMinutes = req.body?.retentionMinutes === null ? null : Number(req.body?.retentionMinutes ?? 420);
       if (retentionMinutes !== null && (!Number.isSafeInteger(retentionMinutes) || retentionMinutes < 1 || retentionMinutes > 3e6)) return fail(res, 400, "\u0645\u062F\u0629 \u0627\u0644\u0627\u062D\u062A\u0641\u0627\u0638 \u0644\u0627\u0632\u0645 \u062A\u0643\u0648\u0646 \u0645\u0646 \u062F\u0642\u064A\u0642\u0629 \u0625\u0644\u0649 3,000,000 \u062F\u0642\u064A\u0642\u0629.");
-      const [sequence] = await db.insert(roomSequence).values({});
-      const roomNumber = Number(sequence.insertId);
-      const roomId = suffixEnabled() ? `${roomNumber}-${shortSuffix()}` : String(roomNumber);
       const token = newToken();
+      const roomNumber = await db.transaction(async (tx) => {
+        await tx.insert(roomCounter).values({ id: 1, lastNumber: 0 }).onDuplicateKeyUpdate({ set: { lastNumber: sql`last_number` } });
+        await tx.update(roomCounter).set({ lastNumber: sql`${roomCounter.lastNumber} + 1` }).where(eq(roomCounter.id, 1));
+        const [row] = await tx.select({ lastNumber: roomCounter.lastNumber }).from(roomCounter).where(eq(roomCounter.id, 1)).limit(1).for("update");
+        return row.lastNumber;
+      });
+      const roomId = suffixEnabled() ? `${roomNumber}-${shortSuffix()}` : String(roomNumber);
       await db.insert(chatRooms).values({
         id: roomId,
         roomNumber,
@@ -30545,7 +30553,7 @@ function registerChatRoutes(app) {
       if (!open.ok) return tooMany(res, open.retryAfterSeconds, "\u0628\u062A\u0631\u0641\u0639 \u0645\u0644\u0641\u0627\u062A \u0643\u062A\u064A\u0631 \u0628\u0633\u0631\u0639\u0629. \u0627\u0633\u062A\u0646\u0649 \u0634\u0648\u064A\u0629.");
       const size = Number(req.body?.size);
       const parts = Number(req.body?.parts);
-      if (!Number.isSafeInteger(size) || size < 1 || size > MAX_FILE_BYTES) return fail(res, 413, "\u0623\u0643\u0628\u0631 \u062D\u062C\u0645 \u0644\u0644\u0645\u0644\u0641 50 \u0645\u064A\u063A\u0627\u0628\u0627\u064A\u062A.");
+      if (!Number.isSafeInteger(size) || size < 1 || size > MAX_FILE_BYTES) return fail(res, 413, "\u0623\u0643\u0628\u0631 \u062D\u062C\u0645 \u0644\u0644\u0645\u0644\u0641 250 \u0645\u064A\u063A\u0627\u0628\u0627\u064A\u062A.");
       if (!Number.isSafeInteger(parts) || parts < 1 || parts > MAX_PARTS) return fail(res, 400, "\u0639\u062F\u062F \u0627\u0644\u0623\u062C\u0632\u0627\u0621 \u063A\u064A\u0631 \u0635\u062D\u064A\u062D.");
       if (access.room.imageBytesTotal + size > MAX_ROOM_IMAGE_BYTES) return fail(res, 409, "\u0627\u0644\u063A\u0631\u0641\u0629 \u0648\u0635\u0644\u062A \u0644\u062D\u062F \u0627\u0644\u0645\u0633\u0627\u062D\u0629 \u0627\u0644\u0645\u0633\u0645\u0648\u062D \u0628\u0647\u0627.");
       const rawMime = typeof req.body?.mimeType === "string" ? req.body.mimeType.trim().toLowerCase().slice(0, 120) : "";

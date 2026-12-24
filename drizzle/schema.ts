@@ -3,8 +3,18 @@ import { int, mediumtext, mysqlEnum, mysqlTable, text, timestamp, varchar, index
 // A room is reachable only by its unguessable id (the secret in the link).
 // Numbers are handed out in creation order and never reused: a row is appended
 // for every room, and rows are never deleted from this table.
+// Retired: kept so the schema diff does not read as a rename. Nothing writes here.
 export const roomSequence = mysqlTable("room_sequence", {
   id: int("id").autoincrement().primaryKey(),
+});
+
+// One row holds the last room number handed out. It is incremented and read in
+// the same transaction, so numbers are consecutive and two rooms created at the
+// same moment can never share one. Auto-increment is unusable here: the store
+// hands out ids in blocks, so the numbers jump.
+export const roomCounter = mysqlTable("room_counter", {
+  id: int("id").primaryKey(),
+  lastNumber: int("last_number").notNull().default(0),
 });
 
 export const chatRooms = mysqlTable("chat_rooms", {

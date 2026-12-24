@@ -557,7 +557,7 @@ export function registerChatRoutes(app: Express) {
           send("presence", { online: online.length, total: access.room.guestCount, participants: online });
         }
         send("ping", { t: Date.now() });
-        await new Promise(r => setTimeout(r, 700));
+        await new Promise(r => setTimeout(r, 250));
       }
       send("bye", { at: Date.now() });
       if (!closed) res.end();

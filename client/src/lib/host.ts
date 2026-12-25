@@ -1,6 +1,6 @@
 // The one address the app hands out. Rooms live on the server, not on a
 // hostname, so switching domains never moves or breaks an existing room.
-export const PRIMARY_HOST = "harmik-app.vercel.app";
+export const PRIMARY_HOST = "kosom-elmorshdeen.vercel.app";
 export const PRIMARY_ORIGIN = `https://${PRIMARY_HOST}`;
 
 // Every address this app has been handed out on before. On these the app shows
@@ -8,6 +8,7 @@ export const PRIMARY_ORIGIN = `https://${PRIMARY_HOST}`;
 const OLD_HOSTS = new Set([
   "ghareb.vercel.app",
   "www.ghareb.vercel.app",
+  "harmik-app.vercel.app",
   "gareb-app.vercel.app",
   "www.gareb-app.vercel.app",
   "gareb-eta.vercel.app",

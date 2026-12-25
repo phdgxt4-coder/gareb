@@ -6,7 +6,7 @@ import { chatRooms } from "../drizzle/schema";
 import { getDb } from "./db";
 import { resolveRoomId } from "./chatApi";
 
-const PRIMARY_ORIGIN = "https://harmik.vercel.app";
+const PRIMARY_ORIGIN = "https://harmik-app.vercel.app";
 const ROOM_ID = /^[A-Za-z0-9_-]{1,48}$/;
 
 function escapeHtml(value: string): string {
